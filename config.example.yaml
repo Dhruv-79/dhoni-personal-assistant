@@ -1,0 +1,22 @@
+# DHONI Configuration Example
+# Copy to D:\dhoni-data\config.yaml and edit as needed
+
+system:
+  name: "DHONI"
+  device_name: "EMPEROR-79"
+  version: "0.1.0"
+  log_level: "INFO"
+
+ollama:
+  host: "http://localhost:11434"
+  model: "qwen2.5:1.5b"  # Best fit for 8GB RAM CPU
+
+security:
+  safety_tier_default: "notify"
+  vault_path: "D:\\dhoni-data\\vault"
+
+notifications:
+  ntfy_server: "https://ntfy.sh"
+  ntfy_topic_out: "dhoni-out-emperor79"
+  ntfy_topic_in: "dhoni-in-emperor79"
+  ntfy_topic_ctl: "dhoni-ctl-emperor79"

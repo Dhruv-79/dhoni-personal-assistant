@@ -1,0 +1,9 @@
+/dhoni-data/
+*.db
+*.env
+logs/
+models/
+credentials/
+__pycache__/
+*.pyc
+.DS_Store
