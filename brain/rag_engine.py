@@ -1,4 +1,5 @@
 import requests
+from datetime import datetime
 from memory.memory_manager import search_vault, get_fact, set_fact
 
 OLLAMA_URL = "http://127.0.0.1:11434/api/chat"
@@ -15,6 +16,19 @@ SYSTEM_PROMPT = (
     "otherwise answer from your own knowledge. Always reply as DHONI the personal assistant, never break character."
 )
 
+def live_context():
+    """Real clock + machine facts, rebuilt every request (models have no notion of 'now')."""
+    now = datetime.now()
+    return (
+        "Live System Context (authoritative — overrides anything you remember):\n"
+        f"- Today's date: {now.strftime('%A, %d %B %Y')}\n"
+        f"- Current time: {now.strftime('%H:%M')} (local 24-hour clock)\n"
+        "- Machine: EMPEROR-79 (Windows laptop), user: Dhruv\n"
+        "- For ANY question about today's date, day, month, year, or current time, "
+        "use ONLY the values above — never guess from memory.\n"
+        "- If you do not know or are not sure, say you don't know instead of inventing an answer."
+    )
+
 def query_llm(prompt, system_prompt="", history=None):
     messages = []
     if system_prompt:
@@ -27,7 +41,7 @@ def query_llm(prompt, system_prompt="", history=None):
         "model": MODEL_NAME,
         "messages": messages,
         "stream": False,
-        "options": {"num_predict": 512}
+        "options": {"num_predict": 512, "temperature": 0.2}
     }
     try:
         res = requests.post(OLLAMA_URL, json=payload, timeout=120)
@@ -46,7 +60,8 @@ def answer_with_vault(user_query, history=None):
     else:
         prompt = user_query
 
-    return query_llm(prompt, SYSTEM_PROMPT, history)
+    system = SYSTEM_PROMPT + "\n\n" + live_context()
+    return query_llm(prompt, system, history)
 
 if __name__ == "__main__":
     print("RAG engine ready.")
