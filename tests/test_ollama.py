@@ -1,7 +1,7 @@
 import requests
 
 def test_ollama():
-    url = "http://localhost:11434/api/generate"
+    url = "http://127.0.0.1:11434/api/generate"
     payload = {
         "model": "qwen2.5:1.5b",
         "prompt": "Say hello to DHONI",

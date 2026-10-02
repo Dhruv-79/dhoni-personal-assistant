@@ -9,22 +9,23 @@ HTML_CONTENT = """<!DOCTYPE html>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>DHONI - Local Assistant</title>
     <style>
-        body { font-family: Arial, sans-serif; background: #121212; color: #e0e0e0; margin: 0; padding: 20px; }
-        .container { max-width: 800px; margin: auto; background: #1e1e1e; padding: 20px; border-radius: 8px; box-shadow: 0 4px 10px rgba(0,0,0,0.5); }
-        h1 { color: #4CAF50; text-align: center; }
-        #chat-box { height: 400px; border: 1px solid #333; overflow-y: scroll; padding: 10px; margin-bottom: 10px; background: #181818; border-radius: 4px; }
+        body { font-family: Arial, sans-serif; background: #0A1418; color: #d7f4f8; margin: 0; padding: 20px; }
+        .container { max-width: 800px; margin: auto; background: #0F1E24; padding: 20px; border-radius: 8px; box-shadow: 0 0 18px rgba(34, 211, 238, 0.25); border: 1px solid #155E6B; }
+        h1 { color: #22D3EE; text-align: center; text-shadow: 0 0 10px rgba(34, 211, 238, 0.6); }
+        #chat-box { height: 400px; border: 1px solid #155E6B; overflow-y: scroll; padding: 10px; margin-bottom: 10px; background: #0A1418; border-radius: 4px; }
         .message { margin-bottom: 10px; padding: 8px; border-radius: 4px; }
-        .user { background: #2c3e50; text-align: right; }
-        .dhoni { background: #27ae60; color: white; }
+        .user { background: #164E63; text-align: right; }
+        .dhoni { background: #0E7490; color: white; }
         .input-group { display: flex; gap: 10px; }
-        input[type="text"] { flex: 1; padding: 10px; border: 1px solid #444; background: #222; color: #fff; border-radius: 4px; }
-        button { padding: 10px 20px; background: #4CAF50; color: white; border: none; border-radius: 4px; cursor: pointer; }
-        button:hover { background: #45a049; }
+        input[type="text"] { flex: 1; padding: 10px; border: 1px solid #155E6B; background: #0A1418; color: #fff; border-radius: 4px; }
+        input[type="text"]:focus { outline: none; border-color: #22D3EE; box-shadow: 0 0 6px rgba(34, 211, 238, 0.5); }
+        button { padding: 10px 20px; background: #0891B2; color: white; border: none; border-radius: 4px; cursor: pointer; }
+        button:hover { background: #22D3EE; color: #06121a; }
     </style>
 </head>
 <body>
     <div class="container">
-        <h1>DHONI Assistant (EMPEROR-79)</h1>
+        <h1>DHONI</h1>
         <div id="chat-box"></div>
         <div class="input-group">
             <input type="text" id="user-input" placeholder="Ask DHONI anything..." onkeydown="if(event.key==='Enter') sendMessage()">
@@ -50,9 +51,10 @@ HTML_CONTENT = """<!DOCTYPE html>
                     body: JSON.stringify({ prompt: text })
                 });
                 const data = await res.json();
-                chatBox.innerHTML += `<div class="message dhoni"><b>DHONI:</b> ${data.response}</div>`;
+                const reply = (data.response || JSON.stringify(data));
+                chatBox.innerHTML += `<div class="message dhoni"><b>DHONI:</b> ${reply}</div>`;
             } catch (err) {
-                chatBox.innerHTML += `<div class="message dhoni"><b>DHONI:</b> [Error connecting to local server]</div>`;
+                chatBox.innerHTML += `<div class="message dhoni"><b>DHONI:</b> [Error: ${err.message}]</div>`;
             }
             chatBox.scrollTop = chatBox.scrollHeight;
         }

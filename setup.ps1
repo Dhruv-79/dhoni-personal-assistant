@@ -1,33 +1,57 @@
-param([string]$Action)
+param([string]$Action = "install")
 
-$ServiceName = "DhoniGateway"
-$ScriptPath = "D:\DHONI\gateway\api.py"
-$PythonPath = (Get-Command python).Source
+$Python = "C:\Users\dell\AppData\Local\Python\pythoncore-3.12-64\python.exe"
+$Chrome  = "C:\Program Files\Google\Chrome\Application\chrome.exe"
+$LogDir  = "D:\dhoni-data\logs"
+$GatewayScript = "D:\DHONI\gateway\api.py"
+$WatchdogScript = "D:\DHONI\scheduler\watchdog.py"
+
+New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
+
+function New-DhoniTask($name, $trigger, $action, $principal) {
+    $t = if ($trigger -eq "Startup") { New-ScheduledTaskTrigger -AtStartup } else { New-ScheduledTaskTrigger -AtLogOn }
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -StartWhenAvailable -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) `
+        -ExecutionTimeLimit ([TimeSpan]::Zero)
+    Register-ScheduledTask -TaskName $name -Action $action -Trigger $t -Principal $principal -Settings $settings -Force | Out-Null
+}
 
 if ($Action -eq "install") {
-    Write-Host "Installing Dhoni Gateway & Watchdog services..."
-    
-    # Register Gateway Scheduled Task
-    $ActionGateway = New-ScheduledTaskAction -Execute "$PythonPath" -Argument "$ScriptPath"
-    $TriggerGateway = New-ScheduledTaskTrigger -AtStartup
-    $Principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
-    Register-ScheduledTask -TaskName "DhoniGatewayTask" -Action $ActionGateway -Trigger $TriggerGateway -Principal $Principal -Force
-    
-    # Register Watchdog Scheduled Task
-    $WatchdogPath = "D:\DHONI\scheduler\watchdog.py"
-    $ActionWatchdog = New-ScheduledTaskAction -Execute "$PythonPath" -Argument "$WatchdogPath"
-    $TriggerWatchdog = New-ScheduledTaskTrigger -AtStartup
-    Register-ScheduledTask -TaskName "DhoniWatchdogTask" -Action $ActionWatchdog -Trigger $TriggerWatchdog -Principal $Principal -Force
-    
-    Write-Host "DHONI services installed successfully for startup execution."
-} elseif ($Action -eq "start") {
-    Start-ScheduledTask -TaskName "DhoniGatewayTask" -ErrorAction SilentlyContinue
-    Start-ScheduledTask -TaskName "DhoniWatchdogTask" -ErrorAction SilentlyContinue
-    Write-Host "DHONI services started."
-} elseif ($Action -eq "stop") {
-    Stop-ScheduledTask -TaskName "DhoniGatewayTask" -ErrorAction SilentlyContinue
-    Stop-ScheduledTask -TaskName "DhoniWatchdogTask" -ErrorAction SilentlyContinue
-    Write-Host "DHONI services stopped."
-} else {
-    Write-Host "Usage: .\setup.ps1 [install|start|stop]"
+    # 1. Gateway: starts at boot BEFORE login, as SYSTEM (direct python; cmd /c quote rules break redirects)
+    $gAction = New-ScheduledTaskAction -Execute $Python -Argument "`"$GatewayScript`""
+    $sysPrincipal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+    New-DhoniTask "DhoniGateway" "Startup" $gAction $sysPrincipal
+
+    # 2. Watchdog: starts at boot, every 5 min loop, as SYSTEM
+    $wAction = New-ScheduledTaskAction -Execute $Python -Argument "`"$WatchdogScript`""
+    New-DhoniTask "DhoniWatchdog" "Startup" $wAction $sysPrincipal
+
+    # 3. Dashboard: opens full screen in Chrome app mode at log on
+    $dAction = New-ScheduledTaskAction -Execute $Chrome `
+        -Argument "--app=http://localhost:8000/dashboard --start-fullscreen"
+    $userPrincipal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Highest
+    New-DhoniTask "DhoniDashboard" "LogOn" $dAction $userPrincipal
+
+    Write-Host "Installed: DhoniGateway, DhoniWatchdog (at startup), DhoniDashboard (at log on)."
+    Write-Host "Run .\setup.ps1 start  to start them now without rebooting."
+}
+elseif ($Action -eq "start") {
+    Start-ScheduledTask "DhoniWatchdog"
+    Start-ScheduledTask "DhoniGateway"
+    Write-Host "Started DhoniGateway and DhoniWatchdog."
+}
+elseif ($Action -eq "stop") {
+    Stop-ScheduledTask "DhoniGateway" -ErrorAction SilentlyContinue
+    Stop-ScheduledTask "DhoniWatchdog" -ErrorAction SilentlyContinue
+    Get-Process python -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "*pythoncore*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+    Write-Host "Stopped DHONI tasks and gateway process."
+}
+elseif ($Action -eq "uninstall") {
+    Unregister-ScheduledTask "DhoniGateway" -Confirm:$false -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask "DhoniWatchdog" -Confirm:$false -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask "DhoniDashboard" -Confirm:$false -ErrorAction SilentlyContinue
+    Write-Host "Removed all DHONI scheduled tasks."
+}
+else {
+    Write-Host "Usage: .\setup.ps1 [install|start|stop|uninstall]"
 }

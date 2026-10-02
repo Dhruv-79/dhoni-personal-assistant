@@ -1,25 +1,140 @@
 import os
+import sys
+import json
 import time
 import subprocess
-import requests
+import urllib.request
+from datetime import datetime
 
-def check_ollama():
+LOG_DIR = r"D:\dhoni-data\logs"
+HEARTBEAT_LOG = os.path.join(LOG_DIR, "heartbeat.log")
+GATEWAY_LOG = os.path.join(LOG_DIR, "gateway.log")
+OLLAMA_LOG = os.path.join(LOG_DIR, "ollama.log")
+
+GATEWAY_URL = "http://127.0.0.1:8000/"
+OLLAMA_URL = "http://127.0.0.1:11434/api/tags"
+OLLAMA_EXE = os.path.join(os.environ.get("LOCALAPPDATA", r"C:\Users\dell\AppData\Local"),
+                          "Programs", "Ollama", "ollama app.exe")
+OLLAMA_MODELS = r"D:\ollama\models"
+GATEWAY_SCRIPT = r"D:\DHONI\gateway\api.py"
+PYTHON = sys.executable
+INTERVAL = 300  # 5 minutes
+
+
+def log_line(msg):
+    os.makedirs(LOG_DIR, exist_ok=True)
+    entry = {"ts": datetime.now().isoformat(timespec="seconds"), "msg": msg}
+    with open(HEARTBEAT_LOG, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry) + "\n")
+
+
+def is_up(url, timeout=5):
     try:
-        res = requests.get("http://localhost:11434/api/tags", timeout=3)
-        return res.status_code == 200
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            return r.status == 200
     except Exception:
         return False
 
+
+def _detached_start(cmd, env=None, log_path=None):
+    kwargs = {"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW}
+    if env:
+        full_env = dict(os.environ)
+        full_env.update(env)
+        kwargs["env"] = full_env
+    if log_path:
+        f = open(log_path, "a", encoding="utf-8")
+        kwargs["stdout"] = f
+        kwargs["stderr"] = f
+        subprocess.Popen(cmd, **kwargs)
+    else:
+        subprocess.Popen(cmd, **kwargs)
+
+
+def ensure_ollama():
+    if is_up(OLLAMA_URL):
+        return True
+    if os.path.exists(OLLAMA_EXE):
+        _detached_start([OLLAMA_EXE], env={"OLLAMA_MODELS": OLLAMA_MODELS}, log_path=OLLAMA_LOG)
+        log_line("watchdog started Ollama")
+    else:
+        log_line("watchdog: Ollama executable not found at " + OLLAMA_EXE)
+    return False
+
+
+def ensure_gateway():
+    if is_up(GATEWAY_URL):
+        return True
+    _detached_start([PYTHON, GATEWAY_SCRIPT], log_path=GATEWAY_LOG)
+    log_line("watchdog started gateway")
+    return False
+
+
+def check_vault():
+    vault = r"D:\dhoni-data\vault"
+    return os.path.isdir(vault)
+
+
+def heartbeat_once():
+    ollama = is_up(OLLAMA_URL)
+    gateway = is_up(GATEWAY_URL)
+    vault = check_vault()
+    if not ollama:
+        ensure_ollama()
+    if not gateway:
+        ensure_gateway()
+    log_line(json.dumps({"gateway": gateway, "ollama": ollama, "vault": vault}))
+    return {"gateway": gateway, "ollama": ollama, "vault": vault}
+
+
 def main_loop():
-    print("DHONI Watchdog started...")
+    log_line("watchdog started (interval=%ss, pid=%s)" % (INTERVAL, os.getpid()))
     while True:
-        if not check_ollama():
-            print("[WARNING] Ollama is down! Attempting restart...")
+        try:
+            heartbeat_once()
+        except Exception as e:
+            log_line("watchdog error: %s" % e)
+        time.sleep(INTERVAL)
+
+
+def _init_file_log():
+    r"""Mirror stdout/stderr to watchdog.log (task runs without cmd redirect)."""
+    import sys as _sys
+    os.makedirs(LOG_DIR, exist_ok=True)
+    f = open(os.path.join(LOG_DIR, "watchdog.log"), "a", encoding="utf-8", buffering=1)
+
+    class Tee:
+        def __init__(self, orig, out):
+            self.orig, self.out = orig, out
+        def write(self, s):
             try:
-                subprocess.Popen(["ollama", "serve"], creationflags=subprocess.DETACHED_PROCESS)
-            except Exception as e:
-                print(f"[ERROR] Failed to start Ollama: {e}")
-        time.sleep(300) # every 5 minutes
+                self.out.write(s)
+            except Exception:
+                pass
+            try:
+                self.orig.write(s)
+            except Exception:
+                pass
+        def flush(self):
+            try:
+                self.out.flush()
+            except Exception:
+                pass
+        def isatty(self):
+            try:
+                return self.orig.isatty()
+            except Exception:
+                return False
+        def fileno(self):
+            return self.orig.fileno()
+
+    _sys.stdout = Tee(_sys.__stdout__, f)
+    _sys.stderr = Tee(_sys.__stderr__, f)
+
 
 if __name__ == "__main__":
-    main_loop()
+    _init_file_log()
+    if len(sys.argv) > 1 and sys.argv[1] == "once":
+        print(json.dumps(heartbeat_once()))
+    else:
+        main_loop()
