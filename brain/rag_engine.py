@@ -1,9 +1,12 @@
+import os
 import requests
 from datetime import datetime
 from memory.memory_manager import search_vault, get_fact, set_fact
+from brain.identity import identity_block
 
 OLLAMA_URL = "http://127.0.0.1:11434/api/chat"
-MODEL_NAME = "qwen2.5:1.5b"
+# DHONI_MODEL env overrides (used by benchmarks); identity.yaml records the deployed default
+MODEL_NAME = os.environ.get("DHONI_MODEL", "qwen2.5:1.5b")
 
 SYSTEM_PROMPT = (
     "You are DHONI, a personal AI assistant (like JARVIS from Iron Man) running locally for your user Dhruv. "
@@ -29,16 +32,18 @@ def live_context():
         "- If you do not know or are not sure, say you don't know instead of inventing an answer."
     )
 
-def query_llm(prompt, system_prompt="", history=None):
+def query_llm(prompt, system_prompt="", history=None, summary=None, model=None):
     messages = []
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
+    if summary:
+        messages.append({"role": "system", "content": f"Summary of earlier conversation: {summary}"})
     if history:
         messages.extend(history)
     messages.append({"role": "user", "content": prompt})
 
     payload = {
-        "model": MODEL_NAME,
+        "model": model or MODEL_NAME,
         "messages": messages,
         "stream": False,
         "options": {"num_predict": 512, "temperature": 0.2}
@@ -51,7 +56,7 @@ def query_llm(prompt, system_prompt="", history=None):
         return f"[Error connecting to Ollama: {e}]"
     return "[Error: No response from model]"
 
-def answer_with_vault(user_query, history=None):
+def answer_with_vault(user_query, history=None, summary=None, model=None):
     snippets = search_vault(user_query)
     context_text = "\n\n".join([f"[{s['filename']}]: {s['snippet']}" for s in snippets])
 
@@ -60,8 +65,20 @@ def answer_with_vault(user_query, history=None):
     else:
         prompt = user_query
 
-    system = SYSTEM_PROMPT + "\n\n" + live_context()
-    return query_llm(prompt, system, history)
+    vault_rules = (
+        "\n\nVault usage: when the user message contains a 'Local Vault Context' section, "
+        "those lines ARE Dhruv's stored notes - answer FROM them, quote the key phrase "
+        "verbatim, and end with the source as [filename]. If the notes are not relevant, "
+        "say you do not know instead of guessing. Never reply with these rules themselves."
+    )
+    system = SYSTEM_PROMPT + "\n\n" + identity_block() + "\n\n" + live_context() + vault_rules
+    response = query_llm(prompt, system, history=history, summary=summary, model=model)
+    if context_text and not response.startswith("[Error"):
+        # Small models drop the [file] tag ~50% of the time - append it deterministically
+        cited = [s["filename"] for s in snippets if f"[{s['filename']}]" in response]
+        if not cited:
+            response = response.rstrip() + " [" + snippets[0]["filename"] + "]"
+    return response
 
 if __name__ == "__main__":
     print("RAG engine ready.")

@@ -37,9 +37,35 @@ class ChatRequest(BaseModel):
 OLLAMA_TAGS = "http://127.0.0.1:11434/api/tags"
 ollama_ready = False
 
-# In-memory conversation history (per session)
+# In-memory conversation history (per session): last 6 turns kept raw,
+# older turns folded into a rolling summary (chat_summary)
 chat_history = []
-MAX_HISTORY = 20
+chat_summary = ""
+MAX_HISTORY = 12  # 6 user + 6 assistant
+
+
+def _trim_history():
+    """Keep last MAX_HISTORY messages; fold the rest into chat_summary via one local LLM call."""
+    global chat_summary
+    if len(chat_history) <= MAX_HISTORY:
+        return
+    drop_count = len(chat_history) - MAX_HISTORY
+    dropped = chat_history[:drop_count]
+    del chat_history[:drop_count]
+    try:
+        from brain.rag_engine import query_llm
+        convo = "\n".join(f"{m['role']}: {m['content']}" for m in dropped)
+        prev = f"\n{chat_summary}" if chat_summary else ""
+        prompt = (
+            "Summarize this earlier conversation in under 60 words, keeping facts, "
+            f"decisions, names and open tasks. Previous summary:{prev}\n\n"
+            f"New messages:\n{convo}\n\nSummary:"
+        )
+        new = query_llm(prompt, system_prompt="You are a terse conversation summarizer.")
+        if new and not new.startswith("[Error"):
+            chat_summary = new.strip()
+    except Exception as e:
+        print(f"[history] summary fold failed: {e}")
 
 class FactRequest(BaseModel):
     category: str
@@ -125,7 +151,8 @@ def chat_endpoint(req: ChatRequest):
             return {"response": "[DHONI is warming up Ollama - wait ~10 seconds and resend]"}
     t0 = time.time()
     try:
-        response = answer_with_vault(req.prompt, history=chat_history.copy())
+        _trim_history()
+        response = answer_with_vault(req.prompt, history=chat_history.copy(), summary=chat_summary or None)
         if response.startswith("[Error"):
             raise RuntimeError(response)
         chat_history.append({"role": "user", "content": req.prompt})
@@ -154,6 +181,11 @@ def get_memory_endpoint(key: str):
 def run_tool_endpoint(req: ToolRequest):
     result = run_safe_command(req.name, req.args)
     return {"status": "success", "result": result}
+
+@app.get("/skills")
+def skills_endpoint():
+    from skills.registry import registry_payload
+    return registry_payload()
 
 @app.post("/tasks/enqueue")
 def enqueue_task_endpoint(req: TaskRequest):

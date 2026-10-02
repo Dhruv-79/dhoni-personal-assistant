@@ -2,7 +2,7 @@
 
 DHONI (**D**ynamic **H**uman-**O**riented **N**eural **I**ntelligence) is a private, 100% local, zero-cost personal assistant running on **EMPEROR-79** (Windows 11, i5-8365U, 8 GB RAM). No cloud APIs, no subscriptions, no telemetry — powered entirely by local Ollama (`qwen2.5:1.5b`) and SQLite.
 
-> Status: **Fix 1 (LIVE) complete.** Fixes 2–5 (grounding, skills/actions, voice, HUD) in progress.
+> Status: **Fix 1 (LIVE) + Fix 2 (grounding) complete.** Fixes 3–5 (skills/actions, voice, HUD) in progress.
 
 ---
 
@@ -25,6 +25,7 @@ powershell -ExecutionPolicy Bypass -File D:\DHONI\setup.ps1 uninstall
 |---|---|
 | `http://localhost:8000/dashboard/` | Web chat UI (opens full-screen at logon) |
 | `http://localhost:8000/status` | JSON health: gateway, Ollama, scheduler, vault, heartbeat |
+| `http://localhost:8000/skills` | Skill registry (id, triggers, handler, safety tier) |
 | `http://localhost:8000/docs` | FastAPI interactive API docs |
 
 ---
@@ -42,7 +43,7 @@ Browser dashboard → FastAPI gateway (:8000) → RAG engine
 ### Boot & self-healing (Task Scheduler, free, no extra software)
 | Task | Trigger | Runs as | Purpose |
 |---|---|---|---|
-| `DhoniGateway` | At startup | SYSTEM | Chat server; **blocks until Ollama answers** before serving |
+| `DhoniGateway` | At startup | SYSTEM | Chat server; serves immediately, warms Ollama in a background thread |
 | `DhoniWatchdog` | At startup (5-min loop) | SYSTEM | Checks gateway/Ollama/vault; auto-restarts failures; writes heartbeat |
 | `DhoniDashboard` | At logon | You | Opens dashboard full-screen in Chrome app mode |
 
@@ -62,9 +63,11 @@ Logs: `D:\dhoni-data\logs\` — `gateway.log`, `watchdog.log`, `heartbeat.log`.
 
 ```powershell
 cd D:\DHONI
-python -m unittest discover -s tests -p "test_*.py"   # 16 tests
-python brain\cli.py                                    # terminal chat
-git push origin feature/dhoni-release                  # push work (PR #1)
+python -m pytest tests/ -q                            # 17 unit tests
+python tests/selftest.py                              # 15-question acceptance (live gateway)
+python tests/selftest.py --direct --model qwen2.5:3b  # model benchmark mode
+python brain\cli.py                                   # terminal chat
+git push origin feature/dhoni-release                 # push work (PRs #1–#3 merged)
 ```
 
 **Repo:** `github.com/Dhruv-79/dhoni-personal-assistant` (private) — default branch `master`, work branch `feature/dhoni-release`.
@@ -79,14 +82,18 @@ git push origin feature/dhoni-release                  # push work (PR #1)
 - **Chrome served a stale dashboard (HTTP 304)** → dashboard responses now send `Cache-Control: no-store`; logon task URL carries `?v=3`.
 - **Gateway no longer blocks on Ollama at boot** → it serves HTTP immediately and warms up in a background thread; `/chat` replies "warming up" until Ollama answers; a pidfile stops the watchdog double-starting it.
 - **`OLLAMA_MODELS` must match where the model blobs actually live** → all data moved to `D:\ollama\models`; a reboot with a mismatched env once yielded `models:[]` and "model not found".
-- Small models (1.5B) can invent facts → Fix 2 adds `identity.yaml` grounding, a skill registry, and "I don't know" behavior (in progress).
+- ~~Small models (1.5B) can invent facts~~ → **fixed in Fix 2**: `identity.yaml` + live clock in every prompt, temperature 0.2, honest "I don't know" rules, deterministic vault citations, self-test enforcement.
+- **Small models drop `[file]` citation tags ~50% of the time** → `answer_with_vault` appends the source file server-side (never trust formatting to a 1.5B).
+- **FTS5 phrase-match never hit natural questions** → `search_vault` now strips stopwords and ORs key terms.
+- **Prompts that mention "empty context" made 1.5B hallucinate an empty context** → vault rules live in the system prompt, trigger words avoided.
 
 ---
 
 ## Roadmap (per FINAL PROMPT)
 
 1. ✅ **Fix 1 — LIVE**: boot tasks, watchdog, status command, Ollama wait
-2. 🔜 **Fix 2 — Grounding**: `identity.yaml`, skill registry, vault-citation answers, temperature 0.2, history 6 + summary, model benchmark (1.5B vs 3B), 15-question self-test
+2. ✅ **Fix 2 — Grounding**: `identity.yaml`, skill registry (`/skills`), vault-citation answers, temperature 0.2, history 6 turns + rolling summary, model benchmark, **15/15 self-test passing**
+   - Benchmark (same 15 questions, direct): **1.5B → 15/15 in 54.4s (3.6s avg)** · 3B → 15/15 in 120.9s (8.1s avg) → **1.5B stays default** (2.2× faster, 1.5 GB less RAM); 3B available via `DHONI_MODEL` env
 3. ⬜ **Fix 3 — Act**: intent router, skills (reminders/memory/files/apps/system/munder), 3-tier safety, Approve/Deny, STOP, `actions.jsonl`
 4. ⬜ **Fix 4 — Voice**: Piper TTS out, faster-whisper in, mic button + hotkey, quiet hours, spoken greeting
 5. ⬜ **Fix 5 — Feel alive**: SSE streaming, JARVIS HUD (orb/panels/HUD-Chat-Lite), proactive reminders + ntfy
