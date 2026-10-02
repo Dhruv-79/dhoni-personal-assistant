@@ -1,4 +1,8 @@
 import os
+import sys
+# Ensure project root is in sys.path
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
@@ -6,8 +10,12 @@ from brain.rag_engine import answer_with_vault, query_llm
 from memory.memory_manager import get_fact, set_fact
 from brain.tool_executor import run_safe_command
 from scheduler.task_queue import enqueue_task, process_tasks
+from gateway.mount import mount_dashboard
 
 app = FastAPI(title="DHONI Gateway", version="0.1.0")
+
+# Mount static web dashboard at /dashboard
+mount_dashboard(app)
 
 class ChatRequest(BaseModel):
     prompt: str
