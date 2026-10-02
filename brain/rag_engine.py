@@ -1,36 +1,52 @@
 import requests
 from memory.memory_manager import search_vault, get_fact, set_fact
 
-OLLAMA_URL = "http://localhost:11434/api/generate"
+OLLAMA_URL = "http://127.0.0.1:11434/api/chat"
 MODEL_NAME = "qwen2.5:1.5b"
 
-def query_llm(prompt, system_prompt=""):
+SYSTEM_PROMPT = (
+    "You are DHONI, a personal AI assistant (like JARVIS from Iron Man) running locally for your user Dhruv. "
+    "Your name is always DHONI. EMPEROR-79 is only the name of the computer you run on — it is never your name, "
+    "and you must never call yourself Emperor-79 or any machine name. You are NOT the cricketer MS Dhoni. "
+    "You help Dhruv with everyday work: answering questions, researching topics, "
+    "summarizing notes, managing reminders and memory, checking system status, writing and reviewing text, "
+    "and general productivity support. "
+    "Be concise, friendly, and proactive. When local vault context is provided, use it to ground your answer; "
+    "otherwise answer from your own knowledge. Always reply as DHONI the personal assistant, never break character."
+)
+
+def query_llm(prompt, system_prompt="", history=None):
+    messages = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    if history:
+        messages.extend(history)
+    messages.append({"role": "user", "content": prompt})
+
     payload = {
         "model": MODEL_NAME,
-        "prompt": prompt,
-        "system": system_prompt,
-        "stream": False
+        "messages": messages,
+        "stream": False,
+        "options": {"num_predict": 512}
     }
     try:
-        res = requests.post(OLLAMA_URL, json=payload, timeout=30)
+        res = requests.post(OLLAMA_URL, json=payload, timeout=120)
         if res.status_code == 200:
-            return res.json().get("response", "").strip()
+            return res.json().get("message", {}).get("content", "").strip()
     except Exception as e:
         return f"[Error connecting to Ollama: {e}]"
     return "[Error: No response from model]"
 
-def answer_with_vault(user_query):
-    # Search local vault for context
+def answer_with_vault(user_query, history=None):
     snippets = search_vault(user_query)
     context_text = "\n\n".join([f"[{s['filename']}]: {s['snippet']}" for s in snippets])
-    
-    system_prompt = (
-        "You are DHONI, a personal local-only AI assistant running on EMPEROR-79. "
-        "Use the provided local vault context if relevant to answer the user accurately."
-    )
-    
-    prompt = f"User Query: {user_query}\n\nLocal Vault Context:\n{context_text}\n\nAnswer:"
-    return query_llm(prompt, system_prompt)
+
+    if context_text:
+        prompt = f"User Query: {user_query}\n\nLocal Vault Context:\n{context_text}\n\nAnswer:"
+    else:
+        prompt = user_query
+
+    return query_llm(prompt, SYSTEM_PROMPT, history)
 
 if __name__ == "__main__":
     print("RAG engine ready.")

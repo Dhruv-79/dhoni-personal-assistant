@@ -1,41 +1,89 @@
-# DHONI: Local-Only Zero-Cost Personal Assistant
+# DHONI — Local-Only Personal Assistant (JARVIS-style)
 
-DHONI is a private, local-only AI personal assistant running on **EMPEROR-79** (Intel i5-8365U, 8GB RAM, Windows 11 Pro). It operates with **zero cloud dependencies** and **zero cost**, powered by local LLMs via Ollama (`qwen2.5:1.5b`), a local SQLite memory store, an Obsidian-compatible markdown vault, and a FastAPI web dashboard.
+DHONI (**D**ynamic **H**uman-**O**riented **N**eural **I**ntelligence) is a private, 100% local, zero-cost personal assistant running on **EMPEROR-79** (Windows 11, i5-8365U, 8 GB RAM). No cloud APIs, no subscriptions, no telemetry — powered entirely by local Ollama (`qwen2.5:1.5b`) and SQLite.
 
----
-
-## Architecture & Features
-
-- **Brain & RAG Engine**: Local LLM execution via Ollama + FTS5 full-text search over local markdown vault notes (`D:\dhoni-data\vault`).
-- **Memory Store**: Encrypted credentials vault (`vault_manager.py`) + structured fact memory (`memory.db`).
-- **Tools & MCP**: Sandzoned local tool executor (`tool_executor.py`) and local MCP server (`mcp_server.py`).
-- **Background Scheduler**: Autonomous task queue and background watchdog service.
-- **FastAPI Gateway & Web Dashboard**: REST API endpoints and web UI dashboard (`http://localhost:8000/dashboard`).
-- **Security Guard**: Strict local network isolation (`sandbox_guard.py`).
+> Status: **Fix 1 (LIVE) complete.** Fixes 2–5 (grounding, skills/actions, voice, HUD) in progress.
 
 ---
 
-## Quick Start Guide
+## Quick Start (after restart you should not need any of this)
 
-1. **Start Ollama Service**:
-   Ensure Ollama is running in the background (`ollama serve`).
+DHONI starts itself at boot. The dashboard should open automatically at logon.
 
-2. **Start DHONI Services (Startup Registration)**:
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File D:\DHONI\setup.ps1 install
-   powershell -ExecutionPolicy Bypass -File D:\DHONI\setup.ps1 start
-   ```
+```powershell
+# Check everything
+powershell -ExecutionPolicy Bypass -File D:\DHONI\dhoni.ps1 status
 
-3. **Access Local Dashboard & Chat**:
-   Open your browser and navigate to:
-   `http://localhost:8000/dashboard`
+# Manual install / start / stop of the boot tasks (run PowerShell as Admin for install)
+powershell -ExecutionPolicy Bypass -File D:\DHONI\setup.ps1 install
+powershell -ExecutionPolicy Bypass -File D:\DHONI\setup.ps1 start
+powershell -ExecutionPolicy Bypass -File D:\DHONI\setup.ps1 stop
+powershell -ExecutionPolicy Bypass -File D:\DHONI\setup.ps1 uninstall
+```
 
-4. **Run CLI Chat**:
-   ```powershell
-   python D:\DHONI\brain\cli.py
-   ```
+| URL | What it is |
+|---|---|
+| `http://localhost:8000/dashboard/` | Web chat UI (opens full-screen at logon) |
+| `http://localhost:8000/status` | JSON health: gateway, Ollama, scheduler, vault, heartbeat |
+| `http://localhost:8000/docs` | FastAPI interactive API docs |
 
-5. **Run Unit Tests**:
-   ```powershell
-   python -m unittest discover -s D:\DHONI\tests -p "test_*.py"
-   ```
+---
+
+## How It Works
+
+```
+Browser dashboard → FastAPI gateway (:8000) → RAG engine
+                        │                       │
+                        │                       ├─ SQLite FTS5 search of D:\dhoni-data\vault (local .md notes)
+                        │                       └─ Ollama chat API (127.0.0.1:11434, qwen2.5:1.5b)
+                        └─ /status, /memory/*, /tool/run, /tasks/*
+```
+
+### Boot & self-healing (Task Scheduler, free, no extra software)
+| Task | Trigger | Runs as | Purpose |
+|---|---|---|---|
+| `DhoniGateway` | At startup | SYSTEM | Chat server; **blocks until Ollama answers** before serving |
+| `DhoniWatchdog` | At startup (5-min loop) | SYSTEM | Checks gateway/Ollama/vault; auto-restarts failures; writes heartbeat |
+| `DhoniDashboard` | At logon | You | Opens dashboard full-screen in Chrome app mode |
+
+Logs: `D:\dhoni-data\logs\` — `gateway.log`, `watchdog.log`, `heartbeat.log`.
+
+### Directories
+| Path | Contents |
+|---|---|
+| `D:\DHONI` | Source code (this repo) |
+| `D:\dhoni-data\vault` | Your markdown notes (drop `.md` files here — they are searchable in chat) |
+| `D:\dhoni-data\logs` | Service logs + heartbeat |
+| `D:\ollama\models` | Ollama models (`OLLAMA_MODELS` set for SYSTEM tasks) |
+
+---
+
+## Development
+
+```powershell
+cd D:\DHONI
+python -m unittest discover -s tests -p "test_*.py"   # 16 tests
+python brain\cli.py                                    # terminal chat
+git push origin feature/dhoni-release                  # push work (PR #1)
+```
+
+**Repo:** `github.com/Dhruv-79/dhoni-personal-assistant` (private) — default branch `master`, work branch `feature/dhoni-release`.
+
+---
+
+## Known Quirks (fixed, documented for future reference)
+
+- **`cmd /c` quote-stripping mangles task commands** → scheduled tasks run Python directly, logging is done inside the scripts.
+- **`localhost` costs ~2 s on this machine (IPv6)** → all internal calls use `127.0.0.1` (`/status`: 6.2 s → 0.21 s).
+- Small models (1.5B) can invent facts → Fix 2 adds `identity.yaml` grounding, a skill registry, and "I don't know" behavior (in progress).
+
+---
+
+## Roadmap (per FINAL PROMPT)
+
+1. ✅ **Fix 1 — LIVE**: boot tasks, watchdog, status command, Ollama wait
+2. 🔜 **Fix 2 — Grounding**: `identity.yaml`, skill registry, vault-citation answers, temperature 0.2, history 6 + summary, model benchmark (1.5B vs 3B), 15-question self-test
+3. ⬜ **Fix 3 — Act**: intent router, skills (reminders/memory/files/apps/system/munder), 3-tier safety, Approve/Deny, STOP, `actions.jsonl`
+4. ⬜ **Fix 4 — Voice**: Piper TTS out, faster-whisper in, mic button + hotkey, quiet hours, spoken greeting
+5. ⬜ **Fix 5 — Feel alive**: SSE streaming, JARVIS HUD (orb/panels/HUD-Chat-Lite), proactive reminders + ntfy
+6. ⬜ Later: phone app, mail/WhatsApp, laptop control, college portal, Money Print Turbo, hardening

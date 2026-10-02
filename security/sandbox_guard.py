@@ -6,8 +6,8 @@ def verify_local_isolation():
     # DHONI should operate 100% locally via localhost
     return {
         "status": "isolated",
-        "local_ollama": "http://localhost:11434",
-        "local_gateway": "http://localhost:8000"
+        "local_ollama": "http://127.0.0.1:11434",
+        "local_gateway": "http://127.0.0.1:8000"
     }
 
 if __name__ == "__main__":
