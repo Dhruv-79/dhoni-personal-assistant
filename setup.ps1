@@ -28,7 +28,7 @@ if ($Action -eq "install") {
 
     # 3. Dashboard: opens full screen in Chrome app mode at log on
     $dAction = New-ScheduledTaskAction -Execute $Chrome `
-        -Argument "--app=http://localhost:8000/dashboard --start-fullscreen"
+        -Argument "--app=http://127.0.0.1:8000/dashboard/?v=3 --start-fullscreen"
     $userPrincipal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Highest
     New-DhoniTask "DhoniDashboard" "LogOn" $dAction $userPrincipal
 

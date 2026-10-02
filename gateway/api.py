@@ -2,6 +2,7 @@ import os
 import sys
 import json
 import time
+import threading
 import urllib.request
 from datetime import datetime
 # Ensure project root is in sys.path
@@ -21,8 +22,20 @@ app = FastAPI(title="DHONI Gateway", version="0.1.0")
 # Mount static web dashboard at /dashboard
 mount_dashboard(app)
 
+@app.middleware("http")
+async def no_store_dashboard(request, call_next):
+    # no-store: Chrome must never serve a stale cached dashboard (hit this once - old green UI via 304)
+    response = await call_next(request)
+    if request.url.path.startswith("/dashboard"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
 class ChatRequest(BaseModel):
     prompt: str
+
+# Ollama endpoint: 127.0.0.1 (never localhost - IPv6 resolution costs ~2s here)
+OLLAMA_TAGS = "http://127.0.0.1:11434/api/tags"
+ollama_ready = False
 
 # In-memory conversation history (per session)
 chat_history = []
@@ -58,7 +71,7 @@ def status_endpoint():
     ollama_up = False
     ollama_models = []
     try:
-        with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=3) as r:
+        with urllib.request.urlopen(OLLAMA_TAGS, timeout=3) as r:
             ollama_up = r.status == 200
             ollama_models = [m.get("name") for m in json.load(r).get("models", [])]
     except Exception:
@@ -94,6 +107,7 @@ def status_endpoint():
     return {
         "gateway": "online",
         "ollama": "online" if ollama_up else "offline",
+        "ollama_warmup": not ollama_ready,
         "ollama_models": ollama_models,
         "scheduler": {"exists": queue_exists, "pending": pending},
         "vault": {"dir_exists": os.path.isdir(vault_dir), "notes": vault_files},
@@ -103,6 +117,13 @@ def status_endpoint():
 
 @app.post("/chat")
 def chat_endpoint(req: ChatRequest):
+    global ollama_ready
+    if not ollama_ready:
+        if _url_up(OLLAMA_TAGS, timeout=2):
+            ollama_ready = True
+        else:
+            return {"response": "[DHONI is warming up Ollama - wait ~10 seconds and resend]"}
+    t0 = time.time()
     try:
         response = answer_with_vault(req.prompt, history=chat_history.copy())
         if response.startswith("[Error"):
@@ -111,8 +132,10 @@ def chat_endpoint(req: ChatRequest):
         chat_history.append({"role": "assistant", "content": response})
         if len(chat_history) > MAX_HISTORY:
             del chat_history[: len(chat_history) - MAX_HISTORY]
+        print(f"[chat] {datetime.now().isoformat(timespec='seconds')} {req.prompt[:60]!r} -> {len(response)} chars in {time.time() - t0:.1f}s")
         return {"response": response}
     except Exception as e:
+        print(f"[chat] {datetime.now().isoformat(timespec='seconds')} {req.prompt[:60]!r} -> ERROR {e}")
         return {"response": f"[Error: {e}]"}
 
 @app.post("/memory/set")
@@ -142,21 +165,41 @@ def process_tasks_endpoint():
     processed = process_tasks()
     return {"processed": processed}
 
-def wait_for_ollama(max_seconds=180):
-    """Block until Ollama answers before accepting chats. Start it if needed."""
-    from scheduler.watchdog import ensure_ollama, OLLAMA_URL, GATEWAY_LOG
-    started = False
-    deadline = time.time() + max_seconds
+def ollama_warmup(max_seconds=180):
+    """Background: start Ollama if needed and flip ollama_ready when it answers.
+    The gateway serves HTTP immediately - it never blocks /chat behind this."""
+    global ollama_ready
+    from scheduler.watchdog import ensure_ollama
+    t0 = time.time()
+    deadline = t0 + max_seconds
+    attempt = 0
+    delays = [0, 30, 60]
     while time.time() < deadline:
-        if _url_up(OLLAMA_URL):
-            print(f"[gateway] Ollama ready after {int(max_seconds - (deadline - time.time()))}s wait")
+        if _url_up(OLLAMA_TAGS, timeout=2):
+            ollama_ready = True
+            print(f"[gateway] Ollama ready after {int(time.time() - t0)}s warm-up")
             return True
-        if not started:
+        if attempt < len(delays) and time.time() - t0 >= delays[attempt]:
             ensure_ollama()
-            started = True
+            attempt += 1
         time.sleep(2)
-    print("[gateway] WARNING: Ollama not answering after wait; serving anyway (chat will report warm-up)")
+    print(f"[gateway] WARNING: Ollama not answering after {max_seconds}s; chats will report warm-up")
     return False
+
+
+def wait_for_ollama(max_seconds=180):
+    """Blocking variant (kept for scripts/tests)."""
+    global ollama_ready
+    ollama_ready = ollama_warmup(max_seconds)
+    return ollama_ready
+
+
+def _write_pidfile():
+    try:
+        with open(r"D:\dhoni-data\gateway.pid", "w") as f:
+            f.write(str(os.getpid()))
+    except Exception:
+        pass
 
 def _init_file_log():
     r"""Mirror stdout/stderr to gateway.log (task runs without cmd redirect)."""
@@ -195,5 +238,6 @@ def _init_file_log():
 
 if __name__ == "__main__":
     _init_file_log()
-    wait_for_ollama()
+    _write_pidfile()
+    threading.Thread(target=ollama_warmup, daemon=True).start()
     uvicorn.run(app, host="0.0.0.0", port=8000)
