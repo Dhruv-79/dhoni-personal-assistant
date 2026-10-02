@@ -64,13 +64,21 @@ Logs: `D:\dhoni-data\logs\` — `gateway.log`, `watchdog.log`, `heartbeat.log`.
 ```powershell
 cd D:\DHONI
 python -m pytest tests/ -q                            # 17 unit tests
-python tests/selftest.py                              # 15-question acceptance (live gateway)
+python tests/selftest.py                              # 15-question acceptance (live gateway) — currently 15/15
 python tests/selftest.py --direct --model qwen2.5:3b  # model benchmark mode
 python brain\cli.py                                   # terminal chat
-git push origin feature/dhoni-release                 # push work (PRs #1–#3 merged)
+git push origin feature/dhoni-release                 # push work (PRs #1–#4 merged to master)
 ```
 
-**Repo:** `github.com/Dhruv-79/dhoni-personal-assistant` (private) — default branch `master`, work branch `feature/dhoni-release`.
+**Repo:** `github.com/Dhruv-79/dhoni-personal-assistant` (private) — default branch `master` (= main), work branch `feature/dhoni-release`.
+
+### Restore on a fresh machine
+```powershell
+git clone https://github.com/Dhruv-79/dhoni-personal-assistant.git D:\DHONI
+# Reinstall Ollama, pull the model, recreate D:\dhoni-data\vault + logs,
+# set User env OLLAMA_MODELS=D:\ollama\models, then:
+powershell -ExecutionPolicy Bypass -File D:\DHONI\setup.ps1 install   # (run as Admin)
+```
 
 ---
 
