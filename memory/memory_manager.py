@@ -83,8 +83,13 @@ def search_vault(query):
     init_db()
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
-    cursor.execute("SELECT filename, content FROM vault_fts WHERE vault_fts MATCH ? LIMIT 5", (query,))
-    results = [{"filename": row[0], "snippet": row[1][:200]} for row in cursor.fetchall()]
+    # Sanitize query for SQLite FTS5 MATCH syntax
+    safe_query = '"' + query.replace('"', '""') + '"'
+    try:
+        cursor.execute("SELECT filename, content FROM vault_fts WHERE vault_fts MATCH ? LIMIT 5", (safe_query,))
+        results = [{"filename": row[0], "snippet": row[1][:200]} for row in cursor.fetchall()]
+    except Exception:
+        results = []
     conn.close()
     return results
 
