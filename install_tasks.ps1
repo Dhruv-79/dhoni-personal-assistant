@@ -16,7 +16,7 @@ $LogDir  = "D:\dhoni-data\logs"
 # --- Gateway task (direct python action; cmd /c quote rules mangle redirects) ---
 $gAction = New-ScheduledTaskAction -Execute $Python -Argument "`"D:\DHONI\gateway\api.py`""
 $sysPrincipal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero)
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
 $gTrig = New-ScheduledTaskTrigger -AtStartup
 Register-ScheduledTask -TaskName "DhoniGateway" -Action $gAction -Trigger $gTrig -Principal $sysPrincipal -Settings $settings -Force -ErrorAction Continue | Out-Null
 "registered DhoniGateway" | Out-File $out -Append
@@ -26,8 +26,8 @@ $wAction = New-ScheduledTaskAction -Execute $Python -Argument "`"D:\DHONI\schedu
 Register-ScheduledTask -TaskName "DhoniWatchdog" -Action $wAction -Trigger $gTrig -Principal $sysPrincipal -Settings $settings -Force -ErrorAction Continue | Out-Null
 "registered DhoniWatchdog" | Out-File $out -Append
 
-# --- Dashboard task (logon) ---
-$dAction = New-ScheduledTaskAction -Execute $Chrome -Argument "--app=http://localhost:8000/dashboard --start-fullscreen"
+# --- Dashboard task (logon; ?v= busts any stale cached page) ---
+$dAction = New-ScheduledTaskAction -Execute $Chrome -Argument "--app=http://127.0.0.1:8000/dashboard/?v=3 --start-fullscreen"
 $userTrig = New-ScheduledTaskTrigger -AtLogOn
 Register-ScheduledTask -TaskName "DhoniDashboard" -Action $dAction -Trigger $userTrig -Force -ErrorAction Continue | Out-Null
 "registered DhoniDashboard" | Out-File $out -Append

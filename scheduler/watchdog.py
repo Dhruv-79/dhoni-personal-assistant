@@ -13,12 +13,24 @@ OLLAMA_LOG = os.path.join(LOG_DIR, "ollama.log")
 
 GATEWAY_URL = "http://127.0.0.1:8000/"
 OLLAMA_URL = "http://127.0.0.1:11434/api/tags"
-OLLAMA_EXE = os.path.join(os.environ.get("LOCALAPPDATA", r"C:\Users\dell\AppData\Local"),
-                          "Programs", "Ollama", "ollama app.exe")
+# SYSTEM's LOCALAPPDATA is systemprofile (wrong) - always check the real user path first
+OLLAMA_EXE_CANDIDATES = [
+    r"C:\Users\dell\AppData\Local\Programs\Ollama\ollama app.exe",
+    os.path.join(os.environ.get("LOCALAPPDATA", r"C:\Users\dell\AppData\Local"),
+                 "Programs", "Ollama", "ollama app.exe"),
+]
 OLLAMA_MODELS = r"D:\ollama\models"
 GATEWAY_SCRIPT = r"D:\DHONI\gateway\api.py"
+GATEWAY_PID = r"D:\dhoni-data\gateway.pid"
 PYTHON = sys.executable
 INTERVAL = 300  # 5 minutes
+
+
+def find_ollama_exe():
+    for p in OLLAMA_EXE_CANDIDATES:
+        if os.path.exists(p):
+            return p
+    return None
 
 
 def log_line(msg):
@@ -54,17 +66,44 @@ def _detached_start(cmd, env=None, log_path=None):
 def ensure_ollama():
     if is_up(OLLAMA_URL):
         return True
-    if os.path.exists(OLLAMA_EXE):
-        _detached_start([OLLAMA_EXE], env={"OLLAMA_MODELS": OLLAMA_MODELS}, log_path=OLLAMA_LOG)
-        log_line("watchdog started Ollama")
+    exe = find_ollama_exe()
+    if exe:
+        _detached_start([exe], env={"OLLAMA_MODELS": OLLAMA_MODELS}, log_path=OLLAMA_LOG)
+        log_line("watchdog started Ollama (%s)" % exe)
     else:
-        log_line("watchdog: Ollama executable not found at " + OLLAMA_EXE)
+        log_line("watchdog: Ollama executable not found; tried: " + "; ".join(OLLAMA_EXE_CANDIDATES))
     return False
+
+
+def _pid_alive(pid):
+    if not pid:
+        return False
+    try:
+        import ctypes
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        h = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if h:
+            ctypes.windll.kernel32.CloseHandle(h)
+            return True
+        return False
+    except Exception:
+        return False
+
+
+def _gateway_starting():
+    """True if a gateway process was recently spawned (pidfile alive) but not serving yet."""
+    try:
+        with open(GATEWAY_PID, "r") as f:
+            return _pid_alive(int(f.read().strip()))
+    except Exception:
+        return False
 
 
 def ensure_gateway():
     if is_up(GATEWAY_URL):
         return True
+    if _gateway_starting():
+        return False  # already starting up (warm-up in progress)
     _detached_start([PYTHON, GATEWAY_SCRIPT], log_path=GATEWAY_LOG)
     log_line("watchdog started gateway")
     return False
