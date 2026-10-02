@@ -1,8 +1,19 @@
 import os
+import re
 import sqlite3
 from datetime import datetime
 
 DB_PATH = r"D:\dhoni-data\memory.db"
+
+# Words too common to search for in natural-language questions
+_STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "can", "could", "did", "do", "does",
+    "for", "from", "had", "has", "have", "he", "her", "his", "how", "i", "if", "in", "into",
+    "is", "it", "its", "just", "me", "my", "of", "on", "or", "our", "please", "say", "she",
+    "should", "so", "than", "that", "the", "their", "them", "then", "there", "they", "this",
+    "to", "too", "us", "was", "we", "were", "what", "when", "where", "which", "who", "why",
+    "will", "with", "would", "you", "your", "about", "tell", "show", "find", "search",
+}
 
 def init_db():
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
@@ -83,10 +94,20 @@ def search_vault(query):
     init_db()
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
-    # Sanitize query for SQLite FTS5 MATCH syntax
-    safe_query = '"' + query.replace('"', '""') + '"'
+    # Natural-language queries: drop stopwords, OR the key terms (exact phrase match
+    # on a full sentence would never hit). Terms are quoted for FTS5 safety.
+    tokens = re.findall(r"[a-z0-9]+", (query or "").lower())
+    terms = [t for t in tokens if t not in _STOPWORDS] or tokens
+    terms = terms[:12]
+    if not terms:
+        conn.close()
+        return []
+    match = " OR ".join('"' + t + '"' for t in terms)
     try:
-        cursor.execute("SELECT filename, content FROM vault_fts WHERE vault_fts MATCH ? LIMIT 5", (safe_query,))
+        cursor.execute(
+            "SELECT filename, content FROM vault_fts WHERE vault_fts MATCH ? ORDER BY rank LIMIT 5",
+            (match,),
+        )
         results = [{"filename": row[0], "snippet": row[1][:200]} for row in cursor.fetchall()]
     except Exception:
         results = []
