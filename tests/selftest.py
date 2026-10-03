@@ -126,6 +126,16 @@ def ask_gateway(question, timeout=90):
     return data.get("response", ""), time.time() - t0
 
 
+def reset_gateway_history():
+    """Fresh conversation for a clean, repeatable test run."""
+    try:
+        req = urllib.request.Request(GATEWAY_CHAT.replace("/chat", "/chat/reset"),
+                                     data=b"{}", method="POST")
+        urllib.request.urlopen(req, timeout=5).read()
+    except Exception:
+        pass
+
+
 def ask_direct(question, model, timeout=90):
     from brain.rag_engine import answer_with_vault
     t0 = time.time()
@@ -139,6 +149,9 @@ def main():
     ap.add_argument("--model", default=None, help="model name for --direct mode")
     ap.add_argument("--json", default=None, help="write results JSON to this path")
     args = ap.parse_args()
+
+    if not args.direct:
+        reset_gateway_history()
 
     results = []
     passed = 0

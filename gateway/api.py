@@ -38,34 +38,24 @@ OLLAMA_TAGS = "http://127.0.0.1:11434/api/tags"
 ollama_ready = False
 
 # In-memory conversation history (per session): last 6 turns kept raw,
-# older turns folded into a rolling summary (chat_summary)
+# older turns compressed into a rolling text digest (chat_summary).
+# NOTE: an LLM-based summary was tried first, but Ollama serializes requests, so the
+# fold ran ahead of the answer and cost 6-10s on every other message. Digest is ~0s.
 chat_history = []
 chat_summary = ""
 MAX_HISTORY = 12  # 6 user + 6 assistant
 
 
 def _trim_history():
-    """Keep last MAX_HISTORY messages; fold the rest into chat_summary via one local LLM call."""
+    """Keep last MAX_HISTORY messages; fold the rest into a rolling digest."""
     global chat_summary
     if len(chat_history) <= MAX_HISTORY:
         return
     drop_count = len(chat_history) - MAX_HISTORY
     dropped = chat_history[:drop_count]
     del chat_history[:drop_count]
-    try:
-        from brain.rag_engine import query_llm
-        convo = "\n".join(f"{m['role']}: {m['content']}" for m in dropped)
-        prev = f"\n{chat_summary}" if chat_summary else ""
-        prompt = (
-            "Summarize this earlier conversation in under 60 words, keeping facts, "
-            f"decisions, names and open tasks. Previous summary:{prev}\n\n"
-            f"New messages:\n{convo}\n\nSummary:"
-        )
-        new = query_llm(prompt, system_prompt="You are a terse conversation summarizer.")
-        if new and not new.startswith("[Error"):
-            chat_summary = new.strip()
-    except Exception as e:
-        print(f"[history] summary fold failed: {e}")
+    pieces = [f"{m['role']}: {m['content'][:150]}" for m in dropped]
+    chat_summary = (chat_summary + "\n" + "\n".join(pieces))[-1200:]
 
 class FactRequest(BaseModel):
     category: str
@@ -181,6 +171,14 @@ def get_memory_endpoint(key: str):
 def run_tool_endpoint(req: ToolRequest):
     result = run_safe_command(req.name, req.args)
     return {"status": "success", "result": result}
+
+@app.post("/chat/reset")
+def chat_reset_endpoint():
+    """Start a fresh conversation (history + rolling digest cleared)."""
+    global chat_summary
+    del chat_history[:]
+    chat_summary = ""
+    return {"status": "reset"}
 
 @app.get("/skills")
 def skills_endpoint():
