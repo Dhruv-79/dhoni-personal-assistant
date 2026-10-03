@@ -103,7 +103,20 @@ powershell -ExecutionPolicy Bypass -File D:\DHONI\setup.ps1 install   # (run as 
 1. ✅ **Fix 1 — LIVE**: boot tasks, watchdog, status command, Ollama wait
 2. ✅ **Fix 2 — Grounding**: `identity.yaml`, skill registry (`/skills`), vault-citation answers, temperature 0.2, history 6 turns + rolling summary, model benchmark, **15/15 self-test passing**
    - Benchmark (same 15 questions, direct): **1.5B → 15/15 in 54.4s (3.6s avg)** · 3B → 15/15 in 120.9s (8.1s avg) → **1.5B stays default** (2.2× faster, 1.5 GB less RAM); 3B available via `DHONI_MODEL` env
-3. ⬜ **Fix 3 — Act**: intent router, skills (reminders/memory/files/apps/system/munder), 3-tier safety, Approve/Deny, STOP, `actions.jsonl`
-4. ⬜ **Fix 4 — Voice**: Piper TTS out, faster-whisper in, mic button + hotkey, quiet hours, spoken greeting
-5. ⬜ **Fix 5 — Feel alive**: SSE streaming, JARVIS HUD (orb/panels/HUD-Chat-Lite), proactive reminders + ntfy
-6. ⬜ Later: phone app, mail/WhatsApp, laptop control, college portal, Money Print Turbo, hardening
+3. ✅ **Visual pass (2026-10-03, PR #8)**: black/gold HUD dashboard, orb watermark, always-on-top orb widget (top-left, `orb.ico`), screen vision `POST /screen` (qwen2.5vl:3b), 5 boot tasks
+4. ⬜ **Fix 3 — Act**: intent router, skills (reminders/memory/files/apps/system/munder), 3-tier safety, Approve/Deny, STOP, `actions.jsonl`
+5. ⬜ **Fix 4 — Voice**: Piper TTS out, faster-whisper in, mic button + hotkey, quiet hours, spoken greeting
+6. ⬜ **Fix 5 — Feel alive**: SSE streaming, JARVIS HUD (orb/panels/HUD-Chat-Lite), proactive reminders + ntfy
+7. ⬜ Later: phone app, mail/WhatsApp, laptop control, college portal, Money Print Turbo, hardening
+
+---
+
+## Next Session — Start Here (remind Dhruv of these 5 items first)
+
+Agreed at session close 2026-10-03 (repo at PR #8, `main` = `cb024df`). Work these 5 additions before resuming the roadmap:
+
+1. **DHONI orb + its look** — polish/redesign the orb art itself: new `gateway/static/orb.png` + `orb.ico` from Dhruv's chosen design, keep widget geometry (top-left, ~210×290), optionally animate the pulse (tk image frames or CSS if it moves to HTML).
+2. **Boot = orb only; chat opens on voice command** — at logon only the orb widget must open; the dashboard must NOT auto-open. Stop launching `DhoniDashboard` at logon (launch only `DhoniOrb`); open the chat solely when Dhruv says *"DHONI, open the orb/chat"* → voice intent → `schtasks /run /tn DhoniDashboard`. Depends on Fix 4 listening; interim fallback = `dhoni.ps1 open`. **Ask Dhruv:** should clicking the orb still open the chat, or stay voice-only?
+3. **Voice TTS module (Fix 4 core)** — `pip install piper-tts` + an en_US voice (~60 MB, e.g. `en_US-lessac-medium` → `D:\dhoni-data\voices`); add `brain/tts.py` (`speak(text)` → wav → play); gateway runs as SYSTEM so playback must happen in the user session (widget process or a session helper); STT via `faster-whisper` (`base`/`small`, int8 CPU) + mic button/hotword; wire greeting + per-reply speech with quiet hours.
+4. **Gemini daily-work bridge** — opt-in `skills/gemini_bridge.py` + daily scheduled task (~07:00): gather yesterday (chat digest, vault notes, `actions.jsonl`, system status) → Gemini API (free tier; `GEMINI_API_KEY` from `D:\dhoni-data\config.yaml` or user env — **never committed**) → daily summary stored as `D:\dhoni-data\vault\daily\YYYY-MM-DD.md` so DHONI's brain (vault RAG) picks it up, surfaced on orb/dashboard at open. Config flag `gemini.enabled` (default **off** — single deliberate cloud touchpoint; document the exception to the local-only rule).
+5. **Additional works** — Dhruv to enumerate at the start of the session (parked here on purpose).
