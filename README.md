@@ -2,7 +2,7 @@
 
 DHONI (**D**ynamic **H**uman-**O**riented **N**eural **I**ntelligence) is a private, 100% local, zero-cost personal assistant running on **EMPEROR-79** (Windows 11, i5-8365U, 8 GB RAM). No cloud APIs, no subscriptions, no telemetry — powered entirely by local Ollama (`qwen2.5:1.5b`) and SQLite.
 
-> Status: **Fix 1 (LIVE) + Fix 2 (grounding) complete.** Fixes 3–5 (skills/actions, voice, HUD) in progress.
+> Status: **Fix 1 (LIVE) + Fix 2 (grounding) + visual polish pass complete** (black/gold HUD, orb watermark, always-on-top orb widget, screen vision via `qwen2.5vl:3b`). Next: Fix 3 (skills/actions), then Fix 4 (voice), Fix 5 (HUD/SSE).
 
 ---
 
@@ -23,10 +23,11 @@ powershell -ExecutionPolicy Bypass -File D:\DHONI\setup.ps1 uninstall
 
 | URL | What it is |
 |---|---|
-| `http://localhost:8000/dashboard/` | Web chat UI (opens full-screen at logon) |
+| `http://localhost:8000/dashboard/` | Black/gold HUD chat UI (windowed 1240×760 at logon; orb watermark, SCREEN + NEW CHAT actions) |
 | `http://localhost:8000/status` | JSON health: gateway, Ollama, scheduler, vault, heartbeat |
 | `http://localhost:8000/skills` | Skill registry (id, triggers, handler, safety tier) |
 | `http://localhost:8000/docs` | FastAPI interactive API docs |
+| `POST /screen` | Screen vision: describe the current screen via `qwen2.5vl:3b` (client image or `DhoniCapture` task shot) |
 
 ---
 

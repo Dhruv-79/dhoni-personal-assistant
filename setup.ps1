@@ -26,30 +26,44 @@ if ($Action -eq "install") {
     $wAction = New-ScheduledTaskAction -Execute $Python -Argument "`"$WatchdogScript`""
     New-DhoniTask "DhoniWatchdog" "Startup" $wAction $sysPrincipal
 
-    # 3. Dashboard: opens full screen in Chrome app mode at log on
+    # 3. Dashboard: opens the black/gold HUD windowed at log on (fits 1920x1080 at 125% scaling)
     $dAction = New-ScheduledTaskAction -Execute $Chrome `
-        -Argument "--app=http://127.0.0.1:8000/dashboard/?v=3 --start-fullscreen"
+        -Argument "--app=http://127.0.0.1:8000/dashboard/?v=4 --window-size=1240,760 --window-position=260,20"
     $userPrincipal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Highest
     New-DhoniTask "DhoniDashboard" "LogOn" $dAction $userPrincipal
 
-    Write-Host "Installed: DhoniGateway, DhoniWatchdog (at startup), DhoniDashboard (at log on)."
+    # 4. Orb widget: always-on-top top-left box with orb taskbar icon, at log on
+    $oAction = New-ScheduledTaskAction -Execute $Python -Argument "`"D:\DHONI\gateway\orb_widget.py`""
+    New-DhoniTask "DhoniOrb" "LogOn" $oAction $userPrincipal
+
+    # 5. Capture: on-demand screenshots in the user session (gateway SYSTEM has no desktop)
+    $cAction = New-ScheduledTaskAction -Execute $Python -Argument "`"D:\DHONI\gateway\capture_screen.py`""
+    Register-ScheduledTask -TaskName "DhoniCapture" -Action $cAction -Force | Out-Null
+
+    Write-Host "Installed: DhoniGateway, DhoniWatchdog (at startup), DhoniDashboard, DhoniOrb (at log on), DhoniCapture (on demand)."
     Write-Host "Run .\setup.ps1 start  to start them now without rebooting."
 }
 elseif ($Action -eq "start") {
     Start-ScheduledTask "DhoniWatchdog"
     Start-ScheduledTask "DhoniGateway"
-    Write-Host "Started DhoniGateway and DhoniWatchdog."
+    Start-ScheduledTask "DhoniDashboard" -ErrorAction SilentlyContinue
+    Start-ScheduledTask "DhoniOrb" -ErrorAction SilentlyContinue
+    Write-Host "Started DhoniGateway, DhoniWatchdog, DhoniDashboard, DhoniOrb."
 }
 elseif ($Action -eq "stop") {
     Stop-ScheduledTask "DhoniGateway" -ErrorAction SilentlyContinue
     Stop-ScheduledTask "DhoniWatchdog" -ErrorAction SilentlyContinue
+    Stop-ScheduledTask "DhoniOrb" -ErrorAction SilentlyContinue
+    Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -match "app=http://127.0.0.1:8000" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     Get-Process python -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "*pythoncore*" } | Stop-Process -Force -ErrorAction SilentlyContinue
-    Write-Host "Stopped DHONI tasks and gateway process."
+    Write-Host "Stopped DHONI tasks, windows, and gateway process."
 }
 elseif ($Action -eq "uninstall") {
     Unregister-ScheduledTask "DhoniGateway" -Confirm:$false -ErrorAction SilentlyContinue
     Unregister-ScheduledTask "DhoniWatchdog" -Confirm:$false -ErrorAction SilentlyContinue
     Unregister-ScheduledTask "DhoniDashboard" -Confirm:$false -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask "DhoniOrb" -Confirm:$false -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask "DhoniCapture" -Confirm:$false -ErrorAction SilentlyContinue
     Write-Host "Removed all DHONI scheduled tasks."
 }
 else {

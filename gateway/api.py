@@ -180,6 +180,49 @@ def chat_reset_endpoint():
     chat_summary = ""
     return {"status": "reset"}
 
+@app.get("/chat/history")
+def chat_history_endpoint():
+    """Conversation so far (dashboard repopulates after a reload)."""
+    return {"summary": chat_summary, "messages": chat_history}
+
+class ScreenRequest(BaseModel):
+    question: str = ""
+    image: str = ""  # optional base64 screenshot from a user-session client
+
+def _fresh_capture_via_task(wait: int = 12) -> str:
+    """Gateway runs as SYSTEM (no desktop) - ask the user-session capture task."""
+    import brain.vision as vision
+    marker = time.time() - 2
+    os.system("schtasks /run /tn DhoniCapture")
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        if os.path.exists(vision.SHOT_PATH) and os.path.getmtime(vision.SHOT_PATH) > marker:
+            return vision.SHOT_PATH
+        time.sleep(0.4)
+    raise RuntimeError("capture task did not produce a fresh screenshot")
+
+@app.post("/screen")
+def screen_endpoint(req: ScreenRequest = None):
+    """Look at the screen: caller-supplied image, local capture, or capture task."""
+    from brain.vision import ask_vision
+    question = (req.question if req else "") or None
+    image_b64 = (req.image if req else "") or None
+    try:
+        if image_b64:
+            result = ask_vision(question, image_b64=image_b64)
+        else:
+            try:
+                from brain.vision import capture
+                capture()
+            except Exception:
+                _fresh_capture_via_task()
+            result = ask_vision(question, captured=True)
+        print(f"[screen] {datetime.now().isoformat(timespec='seconds')} -> {result['seconds']}s")
+        return {"response": result["answer"], "shot": result["shot"], "seconds": result["seconds"]}
+    except Exception as e:
+        print(f"[screen] {datetime.now().isoformat(timespec='seconds')} ERROR {e}")
+        return {"response": f"[Error: {e}]"}
+
 @app.get("/skills")
 def skills_endpoint():
     from skills.registry import registry_payload

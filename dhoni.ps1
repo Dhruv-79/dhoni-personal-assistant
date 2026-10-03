@@ -23,7 +23,7 @@ $Vault = Test-Path "D:\dhoni-data\vault"
 $VaultNotes = 0
 if ($Vault) { $VaultNotes = (Get-ChildItem "D:\dhoni-data\vault" -Recurse -Filter *.md -ErrorAction SilentlyContinue).Count }
 
-$Tasks = @("DhoniGateway", "DhoniWatchdog", "DhoniDashboard") | ForEach-Object {
+$Tasks = @("DhoniGateway", "DhoniWatchdog", "DhoniDashboard", "DhoniOrb", "DhoniCapture") | ForEach-Object {
     $q = (& schtasks /query /tn $_ 2>&1 | Out-String)
     if ($LASTEXITCODE -eq 0) {
         if ($q -match "Ready") { "$_ : Ready" } elseif ($q -match "Running") { "$_ : Running" } else { "$_ : Registered" }
