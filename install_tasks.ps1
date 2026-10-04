@@ -6,13 +6,14 @@ $out = "D:\dhoni-data\logs\install_run.txt"
 Stop-ScheduledTask "DhoniGateway" -ErrorAction SilentlyContinue
 Stop-ScheduledTask "DhoniWatchdog" -ErrorAction SilentlyContinue
 Stop-ScheduledTask "DhoniOrb" -ErrorAction SilentlyContinue
-Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.CommandLine -match "DHONI" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Get-CimInstance Win32_Process -Filter "Name='python.exe' or Name='pythonw.exe'" | Where-Object { $_.CommandLine -match "DHONI" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 # close old dashboard/orb app windows (only DHONI app windows - never user's Chrome tabs)
 Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -match "app=http://127.0.0.1:8000" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-Sleep 2
 "stopped previous instances" | Out-File $out -Append
 
 $Python = "C:\Users\dell\AppData\Local\Python\pythoncore-3.12-64\python.exe"
+$Pythonw = "C:\Users\dell\AppData\Local\Python\pythoncore-3.12-64\pythonw.exe"
 $Chrome  = "C:\Program Files\Google\Chrome\Application\chrome.exe"
 $LogDir  = "D:\dhoni-data\logs"
 
@@ -30,14 +31,15 @@ Register-ScheduledTask -TaskName "DhoniWatchdog" -Action $wAction -Trigger $gTri
 "registered DhoniWatchdog" | Out-File $out -Append
 
 # --- Dashboard task (logon; windowed black/gold HUD, ?v=4; 1240x760 fits 1920x1080 at 125% scaling) ---
-$dAction = New-ScheduledTaskAction -Execute $Chrome -Argument "--app=http://127.0.0.1:8000/dashboard/?v=4 --window-size=1240,760 --window-position=260,20"
+$dAction = New-ScheduledTaskAction -Execute $Chrome -Argument "--app=http://127.0.0.1:8000/dashboard/?v=5 --window-size=1240,760 --window-position=260,20"
 $userTrig = New-ScheduledTaskTrigger -AtLogOn
 Register-ScheduledTask -TaskName "DhoniDashboard" -Action $dAction -Trigger $userTrig -Force -ErrorAction Continue | Out-Null
 "registered DhoniDashboard" | Out-File $out -Append
 
-# --- Orb widget task (logon; always-on-top top-left box, orb taskbar icon) ---
-$oAction = New-ScheduledTaskAction -Execute $Python -Argument "`"D:\DHONI\gateway\orb_widget.py`""
-Register-ScheduledTask -TaskName "DhoniOrb" -Action $oAction -Trigger $userTrig -Settings $settings -Force -ErrorAction Continue | Out-Null
+# --- Orb task (logon; pythonw = no console ever; PySide6 orb_window + watchdog fallback) ---
+$oSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -RestartCount 99 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
+$oAction = New-ScheduledTaskAction -Execute $Pythonw -Argument "`"D:\DHONI\gateway\orb_window.py`""
+Register-ScheduledTask -TaskName "DhoniOrb" -Action $oAction -Trigger $userTrig -Settings $oSettings -Force -ErrorAction Continue | Out-Null
 "registered DhoniOrb" | Out-File $out -Append
 
 # --- Capture task (on-demand, no trigger; runs in the user session for screenshots) ---

@@ -1,5 +1,5 @@
 Stop-ScheduledTask "DhoniGateway" -ErrorAction SilentlyContinue
-Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.CommandLine -match "DHONI" -and $_.CommandLine -notmatch "watchdog" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.CommandLine -match "gateway\\api\.py" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-Sleep 2
 Start-ScheduledTask "DhoniGateway"
 Start-Sleep 8
