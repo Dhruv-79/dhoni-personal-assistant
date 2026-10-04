@@ -50,8 +50,34 @@
         .center { display: flex; flex-direction: column; min-height: 0; background: #020202;
                   position: relative; }
         .center::before { content: ''; position: absolute; inset: 0;
-                          background: url(orb.png) center 38% / auto 72% no-repeat;
-                          opacity: .14; pointer-events: none; }
+                          background: url(orb.svg) center 40% / auto 88% no-repeat;
+                          opacity: .16; pointer-events: none;
+                          transform-origin: 50% 42%;
+                          animation: dhoni-beat 1s cubic-bezier(.4,0,.2,1) infinite; }
+        @keyframes dhoni-beat {
+            0%   { transform: scale(1.00); }
+            12%  { transform: scale(1.06); }
+            28%  { transform: scale(1.012); }
+            40%  { transform: scale(1.045); }
+            60%  { transform: scale(1.004); }
+            100% { transform: scale(1.00); }
+        }
+        @keyframes dhoni-beat-fast {
+            0%   { transform: scale(1.00); }
+            50%  { transform: scale(calc(1 + var(--beat, .06))); }
+            100% { transform: scale(1.00); }
+        }
+        @keyframes dhoni-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+        body.st-thinking .center::before { animation: dhoni-spin 9s linear infinite; opacity: .22; }
+        body.st-listening .center::before { animation: dhoni-beat-fast .55s ease-in-out infinite; }
+        body.st-speaking .center::before { animation: dhoni-beat-fast .62s ease-in-out infinite; }
+        body.st-alert .center::before, body.st-capturing .center::before {
+            animation: dhoni-beat-fast .4s ease-in-out infinite;
+            filter: hue-rotate(-70deg) saturate(1.5); }
+        .orb-state { position: absolute; top: 10px; width: 100%; text-align: center;
+                     font-size: 11px; letter-spacing: 1.5px; color: #c4b5fd; pointer-events: none;
+                     text-shadow: 0 0 8px rgba(167,139,250,.6); z-index: 3; }
+        body.st-capturing .orb-state { color: #ff9ec4; }
         #chat-box { flex: 1; overflow-y: auto; padding: 16px; display: flex; position: relative;
                     flex-direction: column; gap: 10px; }
         .msg { max-width: 78%; padding: 9px 13px; border-radius: 8px; font-size: 14px;
@@ -80,7 +106,7 @@
 <body>
     <div class="frame">
         <header>
-            <img class="orb" src="orb.png" alt="orb">
+            <img class="orb" src="orb.svg" alt="orb">
             <div>
                 <div class="brand">DHONI</div>
                 <div class="sub">DYNAMIC HUMAN-ORIENTED NEURAL INTELLIGENCE - LOCAL ONLY</div>
@@ -103,6 +129,7 @@
                 <div class="row"><span>Network</span><span class="val">LOCAL-ONLY</span></div>
             </div>
             <div class="center">
+                <div class="orb-state" id="orb-state"></div>
                 <div id="chat-box"></div>
                 <div class="composer">
                     <input type="text" id="user-input" placeholder="Ask DHONI anything..."
@@ -174,8 +201,8 @@
         async function screenPeek() {
             const btn = document.getElementById('screen-btn');
             btn.disabled = true;
-            btn.textContent = 'WATCHING...';
-            const think = addMsg('watching your screen...', 'think');
+            btn.textContent = 'CAPTURING...';
+            const think = addMsg('capturing your screen locally (never leaves this laptop)...', 'think');
             try {
                 const res = await fetch('/screen', {
                     method: 'POST',
@@ -240,11 +267,35 @@
         }
 
         tickClock();
+        let lastOrbRelaunch = 0;
+        async function pollOrbState() {
+            try {
+                const s = await (await fetch('/orb/state')).json();
+                const st = s.state || 'idle';
+                document.body.className = 'st-' + st;
+                document.documentElement.style.setProperty('--beat',
+                    (0.03 + 0.07 * (s.level || 0)).toFixed(3));
+                const cap = { thinking: 'DHONI IS THINKING...', listening: 'LISTENING...',
+                              speaking: 'SPEAKING', capturing: 'CAPTURING SCREEN - LOCAL VISION ONLY',
+                              alert: 'ALERT' };
+                const el = document.getElementById('orb-state');
+                if (el) el.textContent = (s.alive === false)
+                    ? 'ORB OFFLINE - RELAUNCHING...'
+                    : (cap[st] || '');
+                if (s.alive === false && Date.now() - lastOrbRelaunch > 15000) {
+                    lastOrbRelaunch = Date.now();
+                    fetch('/orb/relaunch', { method: 'POST' }).catch(() => {});
+                }
+            } catch (e) {}
+        }
+
         setInterval(tickClock, 1000);
         loadHistory();
         loadSkills();
         pollStatus();
         setInterval(pollStatus, 10000);
+        pollOrbState();
+        setInterval(pollOrbState, 500);
         document.getElementById('user-input').focus();
     </script>
 </body>

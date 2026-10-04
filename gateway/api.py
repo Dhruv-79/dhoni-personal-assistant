@@ -30,6 +30,86 @@ async def no_store_dashboard(request, call_next):
         response.headers["Cache-Control"] = "no-store"
     return response
 
+# ---- orb heartbeat state (read by gateway/orb_window.py + dashboard) ----
+ORB_STATE_PATH = r"D:\dhoni-data\logs\orb_state.json"
+ORB_HB_PATH = r"D:\dhoni-data\logs\orb_hb.txt"
+ORB_QUIT_FLAG = r"D:\dhoni-data\logs\orb_quit.flag"
+ORB_ALIVE_WINDOW = 8  # orb rewrites hb every 2s; stale beyond 8s = dead
+_orb_state = {"state": "idle", "level": 0.0}
+
+
+def _orb_alive():
+    try:
+        return (time.time() - os.path.getmtime(ORB_HB_PATH)) < ORB_ALIVE_WINDOW
+    except Exception:
+        return False
+
+
+def _orb_quit_requested():
+    return os.path.exists(ORB_QUIT_FLAG)
+
+
+def _orb_watch_loop():
+    """Relaunch a crashed orb within seconds - independent of the dashboard being open."""
+    print(f"[orb-watch] started at {datetime.now().isoformat(timespec='seconds')} (interval=5s)")
+    while True:
+        time.sleep(5)
+        try:
+            if _orb_quit_requested() or _orb_alive():
+                continue
+            import subprocess
+            subprocess.run(["schtasks", "/run", "/tn", "DhoniOrb"],
+                           capture_output=True, timeout=15,
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+            print(f"[orb-watch] {datetime.now().isoformat(timespec='seconds')} relaunched orb (hb stale)")
+            time.sleep(20)  # cooldown while it boots
+        except Exception as e:
+            print(f"[orb-watch] error: {e}")
+
+def _set_orb_state(state: str, level: float = None):
+    global _orb_state
+    _orb_state["state"] = state
+    if level is not None:
+        _orb_state["level"] = max(0.0, min(1.0, float(level)))
+    if state == "idle":
+        _orb_state["level"] = 0.0
+    try:
+        os.makedirs(os.path.dirname(ORB_STATE_PATH), exist_ok=True)
+        with open(ORB_STATE_PATH, "w", encoding="utf-8") as f:
+            json.dump({**_orb_state, "ts": time.time()}, f)
+    except Exception:
+        pass
+
+_set_orb_state("idle")
+
+@app.get("/orb/state")
+def orb_state_endpoint():
+    try:
+        with open(ORB_STATE_PATH, "r", encoding="utf-8") as f:
+            st = json.load(f)
+    except Exception:
+        st = {"state": "idle", "level": 0.0, "ts": 0}
+    st["alive"] = None if _orb_quit_requested() else _orb_alive()
+    return st
+
+
+@app.post("/orb/relaunch")
+def orb_relaunch_endpoint():
+    """Dashboard calls this when the orb heartbeat goes stale; restarts the orb task."""
+    if _orb_quit_requested():
+        return {"relaunched": False, "reason": "quit requested"}
+    if _orb_alive():
+        return {"relaunched": False, "reason": "orb already alive"}
+    import subprocess
+    try:
+        r = subprocess.run(["schtasks", "/run", "/tn", "DhoniOrb"],
+                           capture_output=True, text=True, timeout=15,
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+        ok = r.returncode == 0
+        return {"relaunched": ok, "detail": (r.stdout + r.stderr).strip()[:200]}
+    except Exception as e:
+        return {"relaunched": False, "detail": str(e)[:200]}
+
 class ChatRequest(BaseModel):
     prompt: str
 
@@ -140,6 +220,7 @@ def chat_endpoint(req: ChatRequest):
         else:
             return {"response": "[DHONI is warming up Ollama - wait ~10 seconds and resend]"}
     t0 = time.time()
+    _set_orb_state("thinking")
     try:
         _trim_history()
         response = answer_with_vault(req.prompt, history=chat_history.copy(), summary=chat_summary or None)
@@ -154,6 +235,8 @@ def chat_endpoint(req: ChatRequest):
     except Exception as e:
         print(f"[chat] {datetime.now().isoformat(timespec='seconds')} {req.prompt[:60]!r} -> ERROR {e}")
         return {"response": f"[Error: {e}]"}
+    finally:
+        _set_orb_state("idle")
 
 @app.post("/memory/set")
 def set_memory_endpoint(req: FactRequest):
@@ -209,19 +292,24 @@ def screen_endpoint(req: ScreenRequest = None):
     image_b64 = (req.image if req else "") or None
     try:
         if image_b64:
+            _set_orb_state("thinking")
             result = ask_vision(question, image_b64=image_b64)
         else:
+            _set_orb_state("capturing")   # visible indicator while the shot is taken
             try:
                 from brain.vision import capture
                 capture()
             except Exception:
                 _fresh_capture_via_task()
+            _set_orb_state("thinking")
             result = ask_vision(question, captured=True)
         print(f"[screen] {datetime.now().isoformat(timespec='seconds')} -> {result['seconds']}s")
         return {"response": result["answer"], "shot": result["shot"], "seconds": result["seconds"]}
     except Exception as e:
         print(f"[screen] {datetime.now().isoformat(timespec='seconds')} ERROR {e}")
         return {"response": f"[Error: {e}]"}
+    finally:
+        _set_orb_state("idle")
 
 @app.get("/skills")
 def skills_endpoint():
@@ -313,4 +401,5 @@ if __name__ == "__main__":
     _init_file_log()
     _write_pidfile()
     threading.Thread(target=ollama_warmup, daemon=True).start()
+    threading.Thread(target=_orb_watch_loop, daemon=True).start()
     uvicorn.run(app, host="0.0.0.0", port=8000)

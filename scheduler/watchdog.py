@@ -22,6 +22,8 @@ OLLAMA_EXE_CANDIDATES = [
 OLLAMA_MODELS = r"D:\ollama\models"
 GATEWAY_SCRIPT = r"D:\DHONI\gateway\api.py"
 GATEWAY_PID = r"D:\dhoni-data\gateway.pid"
+ORB_SCRIPT = r"D:\DHONI\gateway\orb_window.py"
+ORB_TASK = "DhoniOrb"
 PYTHON = sys.executable
 INTERVAL = 300  # 5 minutes
 
@@ -114,16 +116,44 @@ def check_vault():
     return os.path.isdir(vault)
 
 
+def _orb_running():
+    """True if the PySide6 orb (user session) has a live process. SYSTEM can see processes cross-session."""
+    ps = ("Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'pythonw.exe' -or $_.Name -eq 'python.exe') "
+          "-and $_.CommandLine -match 'orb_window.py' } | Measure-Object | Select-Object -ExpandProperty Count")
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                           capture_output=True, text=True, timeout=25,
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+        return r.stdout.strip() not in ("", "0")
+    except Exception:
+        return True  # cannot verify - never fight the desktop
+
+
+def ensure_orb():
+    """Fallback: ask Task Scheduler to (re)start the orb in the user session."""
+    if os.path.exists(r"D:\dhoni-data\logs\orb_quit.flag"):
+        log_line("watchdog: orb quit-requested flag present - not restarting")
+        return False
+    r = subprocess.run(["schtasks", "/run", "/tn", ORB_TASK],
+                       capture_output=True, text=True, timeout=20,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+    log_line("watchdog restarted orb (rc=%s %s)" % (r.returncode, (r.stdout + r.stderr).strip()[:120]))
+    return False
+
+
 def heartbeat_once():
     ollama = is_up(OLLAMA_URL)
     gateway = is_up(GATEWAY_URL)
     vault = check_vault()
+    orb = _orb_running()
     if not ollama:
         ensure_ollama()
     if not gateway:
         ensure_gateway()
-    log_line(json.dumps({"gateway": gateway, "ollama": ollama, "vault": vault}))
-    return {"gateway": gateway, "ollama": ollama, "vault": vault}
+    if not orb:
+        ensure_orb()
+    log_line(json.dumps({"gateway": gateway, "ollama": ollama, "vault": vault, "orb": orb}))
+    return {"gateway": gateway, "ollama": ollama, "vault": vault, "orb": orb}
 
 
 def main_loop():
