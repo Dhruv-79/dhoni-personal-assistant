@@ -138,6 +138,7 @@ HTML_CONTENT = """<!DOCTYPE html>
                 <div class="composer">
                     <input type="text" id="user-input" placeholder="Ask DHONI anything..."
                            onkeydown="if(event.key==='Enter') sendMessage()">
+                    <button id="mic-btn" onclick="toggleMic()" title="Push to talk (local STT)">MIC</button>
                     <button id="send-btn" onclick="sendMessage()">SEND</button>
                 </div>
             </div>
@@ -200,6 +201,54 @@ HTML_CONTENT = """<!DOCTYPE html>
             }
             btn.disabled = false;
             input.focus();
+        }
+
+        let micRec = null;
+
+        async function toggleMic() {
+            const btn = document.getElementById('mic-btn');
+            if (micRec && micRec.state === 'recording') { micRec.stop(); return; }
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                const chunks = [];
+                micRec = new MediaRecorder(stream, { mimeType: 'audio/webm' });
+                micRec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+                micRec.onstop = async () => {
+                    stream.getTracks().forEach(t => t.stop());
+                    btn.textContent = '...';
+                    try {
+                        const blob = new Blob(chunks, { type: 'audio/webm' });
+                        const res = await fetch('/listen', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'audio/webm' },
+                            body: blob
+                        });
+                        const data = await res.json();
+                        if (data.text) {
+                            document.getElementById('user-input').value = data.text;
+                            await sendMessage();
+                        } else {
+                            addMsg('[mic] no speech heard', 'think');
+                        }
+                    } catch (err) {
+                        addMsg('[mic error: ' + err.message + ']', 'dhoni');
+                    }
+                    btn.textContent = 'MIC';
+                    btn.disabled = false;
+                    fetch('/orb/state', { method: 'POST', headers: {'Content-Type': 'application/json'},
+                                          body: JSON.stringify({ state: 'idle' }) }).catch(() => {});
+                    micRec = null;
+                };
+                btn.textContent = 'STOP';
+                fetch('/listen', { method: 'POST', headers: { 'X-Warm': '1' } }).catch(() => {});
+                fetch('/orb/state', { method: 'POST', headers: {'Content-Type': 'application/json'},
+                                      body: JSON.stringify({ state: 'listening' }) }).catch(() => {});
+                micRec.start();
+            } catch (err) {
+                addMsg('[mic] ' + err.message + ' - allow the microphone on first use', 'dhoni');
+                btn.textContent = 'MIC';
+                btn.disabled = false;
+            }
         }
 
         async function screenPeek() {

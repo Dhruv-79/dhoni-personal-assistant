@@ -9,7 +9,7 @@ from datetime import datetime
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
 from brain.rag_engine import answer_with_vault, query_llm
 from memory.memory_manager import get_fact, set_fact
@@ -92,6 +92,15 @@ def _warm_tts():
         print(f"[tts] warm failed: {e}")
 
 
+def _warm_stt():
+    """Pre-load faster-whisper (hotword wake / mic button overlap the load)."""
+    try:
+        from brain import stt
+        stt.warm()
+    except Exception as e:
+        print(f"[stt] warm failed: {e}")
+
+
 def _speak_async(text):
     """Queue reply speech (never blocks the HTTP response; gates live in tts.speak)."""
     try:
@@ -115,6 +124,19 @@ def orb_state_endpoint():
     return st
 
 
+ORB_STATES = {"idle", "listening", "thinking", "speaking", "alert", "capturing"}
+
+
+@app.post("/orb/state")
+def orb_state_set_endpoint(st: dict):
+    """User-session clients (mic button, hotword daemon) drive the orb visually."""
+    state = str(st.get("state", "idle"))
+    if state not in ORB_STATES:
+        raise HTTPException(status_code=400, detail="unknown state")
+    _set_orb_state(state, st.get("level"))
+    return {"state": state}
+
+
 @app.post("/orb/relaunch")
 def orb_relaunch_endpoint():
     """Dashboard calls this when the orb heartbeat goes stale; restarts the orb task."""
@@ -134,6 +156,55 @@ def orb_relaunch_endpoint():
 
 class ChatRequest(BaseModel):
     prompt: str
+
+# ---- voice intent (hotword flow: command text -> action, no dashboard open needed) ----
+import re
+_OPEN_INTENT = re.compile(r"\b(open|show|bring up|launch|start)\b[^.?!]*\b(chat|dashboard|hud|orb|interface)\b", re.I)
+
+
+def _voice_intent(text):
+    """Return an action name if the transcribed text is a control command, else None."""
+    return "open_dashboard" if text and _OPEN_INTENT.search(text) else None
+
+
+@app.post("/listen")
+async def listen_endpoint(request: Request):
+    """Audio bytes -> transcript (+ voice action when from the hotword daemon).
+
+    Sources: dashboard mic button (audio/webm, user press) and the DhoniListen
+    hotword daemon (audio/wav, header X-Source: hotword). Free/local only.
+    """
+    body = await request.body()
+    source = request.headers.get("x-source", "mic")
+    if request.headers.get("x-warm") == "1":
+        # hotword daemon woke up: overlap the ~6.5s whisper load with the recording
+        threading.Thread(target=_warm_stt, daemon=True).start()
+        return {"text": "", "action": None, "warmed": True}
+    if not body:
+        return {"text": "", "action": None, "seconds": 0.0}
+    _set_orb_state("thinking")
+    try:
+        from brain import stt
+        r = stt.transcribe(body)
+        text = r["text"]
+        action = _voice_intent(text) if source == "hotword" else None
+        if action == "open_dashboard":
+            import subprocess
+            subprocess.run(["schtasks", "/run", "/tn", "DhoniDashboard"],
+                           capture_output=True, timeout=15,
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+            threading.Thread(target=_speak_async,
+                             args=("Opening the dashboard, sir.",), daemon=True).start()
+            print(f"[listen] {datetime.now().isoformat(timespec='seconds')} hotword action=open_dashboard {text[:60]!r}")
+        else:
+            print(f"[listen] {datetime.now().isoformat(timespec='seconds')} {source} -> {text[:60]!r} in {r['seconds']}s")
+        return {"text": text, "action": action, "seconds": r["seconds"]}
+    except Exception as e:
+        print(f"[listen] ERROR {e}")
+        return {"text": "", "action": None, "error": str(e)[:200], "seconds": 0.0}
+    finally:
+        _set_orb_state("idle")
+
 
 # Ollama endpoint: 127.0.0.1 (never localhost - IPv6 resolution costs ~2s here)
 OLLAMA_TAGS = "http://127.0.0.1:11434/api/tags"
