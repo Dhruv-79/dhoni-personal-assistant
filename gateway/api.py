@@ -75,10 +75,32 @@ def _set_orb_state(state: str, level: float = None):
         _orb_state["level"] = 0.0
     try:
         os.makedirs(os.path.dirname(ORB_STATE_PATH), exist_ok=True)
-        with open(ORB_STATE_PATH, "w", encoding="utf-8") as f:
+        tmp = ORB_STATE_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump({**_orb_state, "ts": time.time()}, f)
+        os.replace(tmp, ORB_STATE_PATH)
     except Exception:
         pass
+
+
+def _warm_tts():
+    """Pre-load Kokoro at request start so the reply's first sentence is warm (<3s)."""
+    try:
+        from brain import tts
+        tts.warm()
+    except Exception as e:
+        print(f"[tts] warm failed: {e}")
+
+
+def _speak_async(text):
+    """Queue reply speech (never blocks the HTTP response; gates live in tts.speak)."""
+    try:
+        from brain import tts
+        r = tts.speak(text)
+        if r.get("skipped"):
+            print(f"[tts] not spoken: {r.get('reason')}")
+    except Exception as e:
+        print(f"[tts] speak failed: {e}")
 
 _set_orb_state("idle")
 
@@ -221,6 +243,7 @@ def chat_endpoint(req: ChatRequest):
             return {"response": "[DHONI is warming up Ollama - wait ~10 seconds and resend]"}
     t0 = time.time()
     _set_orb_state("thinking")
+    threading.Thread(target=_warm_tts, daemon=True).start()
     try:
         _trim_history()
         response = answer_with_vault(req.prompt, history=chat_history.copy(), summary=chat_summary or None)
@@ -231,6 +254,7 @@ def chat_endpoint(req: ChatRequest):
         if len(chat_history) > MAX_HISTORY:
             del chat_history[: len(chat_history) - MAX_HISTORY]
         print(f"[chat] {datetime.now().isoformat(timespec='seconds')} {req.prompt[:60]!r} -> {len(response)} chars in {time.time() - t0:.1f}s")
+        threading.Thread(target=_speak_async, args=(response,), daemon=True).start()
         return {"response": response}
     except Exception as e:
         print(f"[chat] {datetime.now().isoformat(timespec='seconds')} {req.prompt[:60]!r} -> ERROR {e}")
@@ -290,6 +314,7 @@ def screen_endpoint(req: ScreenRequest = None):
     from brain.vision import ask_vision
     question = (req.question if req else "") or None
     image_b64 = (req.image if req else "") or None
+    threading.Thread(target=_warm_tts, daemon=True).start()
     try:
         if image_b64:
             _set_orb_state("thinking")
@@ -304,6 +329,7 @@ def screen_endpoint(req: ScreenRequest = None):
             _set_orb_state("thinking")
             result = ask_vision(question, captured=True)
         print(f"[screen] {datetime.now().isoformat(timespec='seconds')} -> {result['seconds']}s")
+        threading.Thread(target=_speak_async, args=(result["answer"],), daemon=True).start()
         return {"response": result["answer"], "shot": result["shot"], "seconds": result["seconds"]}
     except Exception as e:
         print(f"[screen] {datetime.now().isoformat(timespec='seconds')} ERROR {e}")

@@ -73,6 +73,7 @@ def ask_vision(question: str = None, timeout: int = 300, shot_path: str = SHOT_P
         "model": VISION_MODEL,
         "messages": [{"role": "user", "content": question, "images": [b64]}],
         "stream": False,
+        "keep_alive": 0,   # unload the 3.2GB vision model immediately after the answer
         "options": {"temperature": 0.2, "num_predict": 200},
     }
     req = urllib.request.Request(
