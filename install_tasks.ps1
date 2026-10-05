@@ -30,11 +30,13 @@ $wAction = New-ScheduledTaskAction -Execute $Python -Argument "`"D:\DHONI\schedu
 Register-ScheduledTask -TaskName "DhoniWatchdog" -Action $wAction -Trigger $gTrig -Principal $sysPrincipal -Settings $settings -Force -ErrorAction Continue | Out-Null
 "registered DhoniWatchdog" | Out-File $out -Append
 
-# --- Dashboard task (logon; windowed black/gold HUD, ?v=4; 1240x760 fits 1920x1080 at 125% scaling) ---
+# --- Dashboard task (NO trigger: boot = orb only; opens on demand via orb click / voice / schtasks /run) ---
 $dAction = New-ScheduledTaskAction -Execute $Chrome -Argument "--app=http://127.0.0.1:8000/dashboard/?v=5 --window-size=1240,760 --window-position=260,20"
+Register-ScheduledTask -TaskName "DhoniDashboard" -Action $dAction -Force -ErrorAction Continue | Out-Null
+"registered DhoniDashboard (on demand, no logon trigger)" | Out-File $out -Append
+
+# --- Logon trigger (user tasks below start at logon; dashboard deliberately excluded) ---
 $userTrig = New-ScheduledTaskTrigger -AtLogOn
-Register-ScheduledTask -TaskName "DhoniDashboard" -Action $dAction -Trigger $userTrig -Force -ErrorAction Continue | Out-Null
-"registered DhoniDashboard" | Out-File $out -Append
 
 # --- Orb task (logon; pythonw = no console ever; PySide6 orb_window + watchdog fallback) ---
 $oSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -RestartCount 99 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
@@ -47,19 +49,24 @@ $sAction = New-ScheduledTaskAction -Execute $Pythonw -Argument "`"D:\DHONI\gatew
 Register-ScheduledTask -TaskName "DhoniSpeak" -Action $sAction -Trigger $userTrig -Settings $oSettings -Force -ErrorAction Continue | Out-Null
 "registered DhoniSpeak" | Out-File $out -Append
 
+# --- Hotword listener task (logon; pythonw; vosk wake "DHONI, you there" -> /listen -> /chat) ---
+$lAction = New-ScheduledTaskAction -Execute $Pythonw -Argument "`"D:\DHONI\gateway\listen_daemon.py`""
+Register-ScheduledTask -TaskName "DhoniListen" -Action $lAction -Trigger $userTrig -Settings $oSettings -Force -ErrorAction Continue | Out-Null
+"registered DhoniListen" | Out-File $out -Append
+
 # --- Capture task (on-demand, no trigger; runs in the user session for screenshots) ---
 $cAction = New-ScheduledTaskAction -Execute $Python -Argument "`"D:\DHONI\gateway\capture_screen.py`""
 Register-ScheduledTask -TaskName "DhoniCapture" -Action $cAction -Force -ErrorAction Continue | Out-Null
 "registered DhoniCapture" | Out-File $out -Append
 
-# --- Start now ---
+# --- Start now (dashboard intentionally NOT started: opens on demand only) ---
 Start-ScheduledTask "DhoniWatchdog" -ErrorAction Continue
 "started watchdog" | Out-File $out -Append
 Start-ScheduledTask "DhoniGateway" -ErrorAction Continue
 "started gateway" | Out-File $out -Append
-Start-ScheduledTask "DhoniDashboard" -ErrorAction SilentlyContinue
 Start-ScheduledTask "DhoniOrb" -ErrorAction SilentlyContinue
 Start-ScheduledTask "DhoniSpeak" -ErrorAction SilentlyContinue
+Start-ScheduledTask "DhoniListen" -ErrorAction SilentlyContinue
 
 Start-Sleep -Seconds 10
 
@@ -67,6 +74,11 @@ $gi = Get-ScheduledTaskInfo -TaskName "DhoniGateway"
 $wi = Get-ScheduledTaskInfo -TaskName "DhoniWatchdog"
 "gw: lastresult=$($gi.LastTaskResult) state=$((Get-ScheduledTask -TaskName DhoniGateway).State)" | Out-File $out -Append
 "wd: lastresult=$($wi.LastTaskResult) state=$((Get-ScheduledTask -TaskName DhoniWatchdog).State)" | Out-File $out -Append
+# truthful per-task check (a failed Register-ScheduledTask above must not go unnoticed)
+foreach ($t in @("DhoniGateway","DhoniWatchdog","DhoniDashboard","DhoniOrb","DhoniSpeak","DhoniListen","DhoniCapture")) {
+    $st = try { (Get-ScheduledTask -TaskName $t -ErrorAction Stop).State.ToString() } catch { "MISSING" }
+    "task $t = $st" | Out-File $out -Append
+}
 $procs = Get-Process python -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Id) $($_.Path)" }
 "python procs:" | Out-File $out -Append
 $procs | Out-File $out -Append

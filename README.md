@@ -2,7 +2,7 @@
 
 DHONI (**D**ynamic **H**uman-**O**riented **N**eural **I**ntelligence) is a private, 100% local, zero-cost personal assistant running on **EMPEROR-79** (Windows 11, i5-8365U, 8 GB RAM). No cloud APIs, no subscriptions, no telemetry — powered entirely by local Ollama (`qwen2.5:1.5b`) and SQLite.
 
-> Status: **Fix 1 (LIVE) + Fix 2 (grounding) + visual polish + orb A–B + voice OUT (Kokoro TTS) complete.** Next: Fix 3 (skills/actions), Fix 4 IN (STT), Fix 5 (HUD/SSE). Free-tier/local-only always — cloud needs Dhruv's explicit go-ahead.
+> Status: **Fix 1 (LIVE) + Fix 2 (grounding) + visual polish + orb A–B + voice OUT (Kokoro TTS) + voice IN (whisper STT, "DHONI, you there" wake, mic button, boot = orb only) complete.** Next: Fix 3 (skills/actions), Fix 5 (HUD/SSE). Free-tier/local-only always — cloud needs Dhruv's explicit go-ahead.
 
 ---
 
@@ -46,7 +46,7 @@ Browser dashboard → FastAPI gateway (:8000) → RAG engine
 |---|---|---|---|
 | `DhoniGateway` | At startup | SYSTEM | Chat server; serves immediately, warms Ollama in a background thread |
 | `DhoniWatchdog` | At startup (5-min loop) | SYSTEM | Checks gateway/Ollama/vault; auto-restarts failures; writes heartbeat |
-| `DhoniDashboard` | At logon | You | Opens dashboard full-screen in Chrome app mode |
+| `DhoniDashboard` | On demand (orb click / voice / `dhoni.ps1 open`) | You | Opens dashboard full-screen in Chrome app mode (no logon auto-open since 2026-10-05) |
 
 Logs: `D:\dhoni-data\logs\` — `gateway.log`, `watchdog.log`, `heartbeat.log`.
 
@@ -107,9 +107,10 @@ powershell -ExecutionPolicy Bypass -File D:\DHONI\setup.ps1 install   # (run as 
 4. ✅ **Orb A–B (2026-10-05, PRs #10–#11)**: vector crystal orb art (`orb.svg` + renders), PySide6 `gateway/orb_window.py` with heartbeat states (idle/thinking/speaking/alert/capturing), dashboard state centerpiece, pythonw auto-restart task + gateway relaunch watchdog (kill→back ~8–14s), quit-flag, screen clamp
 5. ✅ **Voice out (2026-10-05, PR #11)**: **Kokoro-82M TTS** (`brain/tts.py`, benchmark-chosen: first sentence 2.88s < 3s rule; Piper kept on disk as fallback) → wav cache → `DhoniSpeak` player task in the user session; sentence-by-sentence speech on every /chat + /screen reply, idle model unload 60s, quiet hours 00:00–07:00, orb mute honored; **SCREEN audit passed** (capture on press only, 127.0.0.1 vision, `keep_alive: 0` proven, single overwritten screenshot)
 6. ⬜ **Fix 3 — Act**: intent router, skills (reminders/memory/files/apps/system/munder), 3-tier safety, Approve/Deny, STOP, `actions.jsonl`
-7. ⬜ **Fix 4 — Voice IN**: STT via `faster-whisper` (base/small, int8 CPU, free), mic button + hotword, spoken greeting, "boot = orb only / chat opens on voice" (needs STT; interim `dhoni.ps1 open`)
-8. ⬜ **Fix 5 — Feel alive**: SSE streaming, JARVIS HUD (orb/panels/HUD-Chat-Lite), proactive reminders + ntfy
-9. ⬜ Later: phone app, mail/WhatsApp, laptop control, college portal, Money Print Turbo, hardening
+7. ✅ **Voice IN (2026-10-05, PR #12)**: **faster-whisper small/int8** (`brain/stt.py`, model in `D:\dhoni-data\stt\models`, idle-unload 120s) + `POST /listen` (browser mic `audio/webm` or hotword daemon `audio/wav`) + dashboard **MIC** push-to-talk (dictate → auto-send, spoken reply) + **`DhoniListen` hotword daemon**: vosk streaming wake phrase **"DHONI, you there"** (model in `D:\dhoni-data\stt\vosk`) → "Yes, sir." ack → conversation window (2s pause / 9s deadline) → whisper transcribes → wake stripped → `/chat` → spoken reply. Boot = orb only (no dashboard at logon). *E2E proven live: wake `'tony you there'` → chat → 3.61s spoken answer played.*
+8. ⬜ **Fix 3 — Act**: intent router, skills (reminders/memory/files/apps/system/munder), 3-tier safety, Approve/Deny, STOP, `actions.jsonl`
+9. ⬜ **Fix 5 — Feel alive**: SSE streaming, JARVIS HUD (orb/panels/HUD-Chat-Lite), proactive reminders + ntfy
+10. ⬜ Later: phone app, mail/WhatsApp, laptop control, college portal, Money Print Turbo, hardening
 
 **Free-tier rule (hard):** every component must run local/offline at zero cost (Ollama models, Kokoro/Piper ONNX, faster-whisper, on-device capture). If a needed feature has no free option — **ask Dhruv before using anything paid/cloud**.
 
@@ -119,10 +120,10 @@ powershell -ExecutionPolicy Bypass -File D:\DHONI\setup.ps1 install   # (run as 
 
 ## Next Session — Start Here
 
-Updated 2026-10-05 (repo at PR #11). Parts A–C of the work order are **done**; open items:
+Updated 2026-10-05 (repo at PR #12). Voice IN is **done**; open items:
 
-1. **STT + voice-open (Fix 4 IN)** — `faster-whisper` small/int8 (free, local), mic button on dashboard/orb + hotword; then wire "DHONI, open the chat" → `schtasks /run /tn DhoniDashboard`. **Ask Dhruv:** after STT, should *clicking* the orb still open the chat, or stay voice-only?
-2. **Boot = orb only** — stop auto-opening `DhoniDashboard` at logon (keep `DhoniOrb` + `DhoniSpeak`); chat opens via voice/click per (1).
-3. **Fix 3 — Act** (intent router + skills + safety tiers) per roadmap.
-4. **Manual check:** orb 1 Hz heartbeat while the screen is locked (lock the session once and confirm `orb_hb.txt` keeps updating).
-5. **Part D stays parked** until the exact phrase in the roadmap note above.
+1. **Fix 3 — Act** (intent router + skills + 3-tier safety + Approve/Deny + `actions.jsonl`) per roadmap — the big remaining piece.
+2. **Verify live voice-open**: say "DHONI, you there" … "open the chat" → dashboard must open (the intent path was tested via direct API only).
+3. **Manual check:** orb 1 Hz heartbeat while the screen is locked (lock once, confirm `orb_hb.txt` keeps updating).
+4. **Mic tuning if needed**: wake sensitivity (`WAKE_RE` in `listen_daemon.py`), silence thresholds, mic device order (currently 9 → 1 → default).
+5. **Part D stays parked** until the exact phrase "enable cloud assist".

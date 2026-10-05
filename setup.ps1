@@ -26,11 +26,11 @@ if ($Action -eq "install") {
     $wAction = New-ScheduledTaskAction -Execute $Python -Argument "`"$WatchdogScript`""
     New-DhoniTask "DhoniWatchdog" "Startup" $wAction $sysPrincipal
 
-    # 3. Dashboard: opens the black/gold HUD windowed at log on (fits 1920x1080 at 125% scaling)
+    # 3. Dashboard: NO trigger - boot = orb only; opens on demand (orb click / voice / schtasks /run)
     $dAction = New-ScheduledTaskAction -Execute $Chrome `
         -Argument "--app=http://127.0.0.1:8000/dashboard/?v=4 --window-size=1240,760 --window-position=260,20"
     $userPrincipal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Highest
-    New-DhoniTask "DhoniDashboard" "LogOn" $dAction $userPrincipal
+    Register-ScheduledTask -TaskName "DhoniDashboard" -Action $dAction -Force | Out-Null
 
     # 4. Orb widget: always-on-top top-left box with orb taskbar icon, at log on
     $oAction = New-ScheduledTaskAction -Execute $Python -Argument "`"D:\DHONI\gateway\orb_widget.py`""
@@ -40,7 +40,7 @@ if ($Action -eq "install") {
     $cAction = New-ScheduledTaskAction -Execute $Python -Argument "`"D:\DHONI\gateway\capture_screen.py`""
     Register-ScheduledTask -TaskName "DhoniCapture" -Action $cAction -Force | Out-Null
 
-    Write-Host "Installed: DhoniGateway, DhoniWatchdog (at startup), DhoniDashboard, DhoniOrb (at log on), DhoniCapture (on demand)."
+    Write-Host "Installed: DhoniGateway, DhoniWatchdog (at startup), DhoniOrb (at log on), DhoniDashboard + DhoniCapture (on demand)."
     Write-Host "Run .\setup.ps1 start  to start them now without rebooting."
 }
 elseif ($Action -eq "start") {
