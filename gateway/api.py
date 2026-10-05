@@ -187,7 +187,8 @@ async def listen_endpoint(request: Request):
         from brain import stt
         r = stt.transcribe(body)
         text = r["text"]
-        action = _voice_intent(text) if source == "hotword" else None
+        # manual = the Ctrl+Alt+T switch (no catchphrase): same voice intents as hotword
+        action = _voice_intent(text) if source in ("hotword", "manual") else None
         if action == "open_dashboard":
             import subprocess
             subprocess.run(["schtasks", "/run", "/tn", "DhoniDashboard"],

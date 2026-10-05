@@ -23,9 +23,10 @@ LOG_PATH = r"D:\dhoni-data\logs\listen.log"
 LOCK_PATH = r"D:\dhoni-data\logs\listen.lock"
 VOSK_MODEL = r"D:\dhoni-data\stt\vosk\vosk-model-small-en-us-0.15"
 
-# "DHONI, you there" and common ASR manglings (doni/donny/johnny/tony + you there)
+# "DHONI, you there" and common ASR manglings (doni/donny/johnny/tony + you there,
+# plus whisper's habitual "don't need you there" rendering of the wake phrase)
 WAKE_RE = re.compile(
-    r"\b(dhon[iy]|donn?[iy]|doney|donny|dhonnie|johnn?y|tony)\b"
+    r"\b(dhon[iy]|donn?[iy]|doney|donny|dhonnie|johnn?y|tony|don'?t\s+need|dont\s+need)\b"
     r"[^a-z0-9]{0,6}\b(are you there|you there|u there)\b", re.IGNORECASE)
 ACK_TEXT = "Yes, sir."
 STRIP_EXTRA = re.compile(r"\b(yes,?\s*sir|yes boss|okay dhoni)\b", re.IGNORECASE)
@@ -195,6 +196,8 @@ def main():
 
     last_wake = 0.0
     tick = 0
+    talk_evt = threading.Event()
+    threading.Thread(target=_hotkey_thread, args=(talk_evt,), daemon=True).start()
     try:
         while True:
             time.sleep(0.1)
@@ -208,7 +211,7 @@ def main():
             if tick % 40 == 5:  # ~every 4s: prove the loop sees the mic
                 print(f"[listen] diag tick={tick} chunk={len(chunk)} rms={_rms(chunk):.0f}")
 
-            # --- sleeping: vosk streaming wake phrase ---
+            # --- sleeping: vosk streaming wake phrase (or the Ctrl+Alt+T switch) ---
             heard = ""
             if rec_wake.AcceptWaveform(chunk.tobytes()):
                 try:
@@ -230,12 +233,25 @@ def main():
             if rms_now > 1800 and now - getattr(main, "_last_loud_log", 0) > 3:
                 main._last_loud_log = now
                 print(f"[listen] LOUD chunk rms={rms_now:.0f} (speech reaching mic?)")
-            if not probe or not WAKE_RE.search(probe) or now - last_wake < WAKE_COOLDOWN_S:
-                continue
 
-            # --- WOKE: conversation window ---
-            last_wake = now
-            print(f"[listen] wake: {probe!r}")
+            kind, probe_text = None, ""
+            if probe and WAKE_RE.search(probe) and now - last_wake >= WAKE_COOLDOWN_S:
+                kind, probe_text = "wake", probe
+            elif talk_evt.is_set():
+                talk_evt.clear()
+                if now - last_wake >= 1.0:
+                    kind, probe_text = "manual", ""
+            if kind is None:
+                continue
+            talk_evt.clear()
+
+            # --- conversation window (wake phrase OR hotkey; same recording flow) ---
+            last_wake = time.time()
+            now = last_wake
+            if kind == "wake":
+                print(f"[listen] wake: {probe_text!r}")
+            else:
+                print("[listen] hotkey talk (Ctrl+Alt+T) - no catchphrase needed")
             threading.Thread(
                 target=lambda: _post("/listen", data=b"", headers={"X-Warm": "1"}),
                 daemon=True).start()
@@ -253,10 +269,10 @@ def main():
             while True:
                 time.sleep(0.1)
                 with mic["lock"]:
+                    # on_audio already appends every block to rec - do NOT append here again
+                    # (that duplicated all samples: 9s wall -> 18s of audio)
                     new = np.concatenate(mic["data"]) if mic["data"] else np.zeros(0, dtype=np.int16)
                     mic["data"].clear()
-                    if len(new):
-                        mic["rec"].append(new)
                     rec = np.concatenate(mic["rec"]) if mic["rec"] else np.zeros(0, dtype=np.int16)
                 now_t = time.time()
                 dt = now_t - last_t
@@ -283,7 +299,8 @@ def main():
                 command_said = bool(strip_wake(heard_text))
 
                 # first natural pause: wake-only -> say "Yes, sir." and keep listening
-                if not acked and command_said is False and elapsed >= SILENCE_ACK_S and quiet_t >= SILENCE_ACK_S:
+                if kind == "wake" and not acked and not command_said and \
+                        elapsed >= SILENCE_ACK_S and quiet_t >= SILENCE_ACK_S:
                     print("[listen] wake-only pause -> ack")
                     threading.Thread(target=_ack, daemon=True).start()
                     acked = True
@@ -302,7 +319,7 @@ def main():
                 audio = np.concatenate(mic["rec"]) if mic["rec"] else np.zeros(0, dtype=np.int16)
                 mic["rec"] = None
             if len(audio) < SR // 4:
-                print("[listen] wake but no usable audio - back to sleep")
+                print("[listen] no usable audio - back to sleep")
                 _set_state("idle")
                 continue
 
@@ -310,7 +327,8 @@ def main():
             _set_state("thinking")
             try:
                 r = _post("/listen", data=_wav_bytes(audio),
-                          headers={"Content-Type": "audio/wav", "X-Source": "hotword"},
+                          headers={"Content-Type": "audio/wav",
+                                   "X-Source": "hotword" if kind == "wake" else "manual"},
                           timeout=90)
             except Exception as e:
                 print(f"[listen] /listen failed: {e}")
@@ -323,7 +341,7 @@ def main():
                 continue
             command = strip_wake(text)
             if not command:
-                print("[listen] wake acknowledged, no command - conversation over")
+                print("[listen] nothing to act on - conversation over")
                 _set_state("idle")
                 continue
             print(f"[listen] -> /chat {command[:70]!r}")
@@ -354,6 +372,34 @@ def _ack():
         print(f"[listen] ack spoken: {r}")
     except Exception as e:
         print(f"[listen] ack failed: {e}")
+
+
+HOTKEY_ID = 0xD10
+
+
+def _hotkey_thread(evt):
+    """Ctrl+Alt+T -> evt: talk WITHOUT the wake phrase (Windows RegisterHotKey, no deps)."""
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    MOD_CONTROL, MOD_ALT, MOD_NOREPEAT = 0x0002, 0x0001, 0x4000
+    if not user32.RegisterHotKey(None, HOTKEY_ID,
+                                 MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, ord("T")):
+        print("[listen] hotkey Ctrl+Alt+T FAILED to register (taken by another app?)")
+        return
+    print("[listen] hotkey armed: Ctrl+Alt+T = talk without the wake phrase")
+    msg = wintypes.MSG()
+    try:
+        while True:
+            r = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
+            if r in (0, -1):
+                break
+            if msg.message == 0x0312 and msg.wParam == HOTKEY_ID:  # WM_HOTKEY
+                evt.set()
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+    finally:
+        user32.UnregisterHotKey(None, HOTKEY_ID)
 
 
 if __name__ == "__main__":
