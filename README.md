@@ -2,7 +2,7 @@
 
 DHONI (**D**ynamic **H**uman-**O**riented **N**eural **I**ntelligence) is a private, 100% local, zero-cost personal assistant running on **EMPEROR-79** (Windows 11, i5-8365U, 8 GB RAM). No cloud APIs, no subscriptions, no telemetry — powered entirely by local Ollama (`qwen2.5:1.5b`) and SQLite.
 
-> Status: **Fix 1 (LIVE) + Fix 2 (grounding) + visual polish pass complete** (black/gold HUD, orb watermark, always-on-top orb widget, screen vision via `qwen2.5vl:3b`). Next: Fix 3 (skills/actions), then Fix 4 (voice), Fix 5 (HUD/SSE).
+> Status: **Fix 1 (LIVE) + Fix 2 (grounding) + visual polish + orb A–B + voice OUT (Kokoro TTS) complete.** Next: Fix 3 (skills/actions), Fix 4 IN (STT), Fix 5 (HUD/SSE). Free-tier/local-only always — cloud needs Dhruv's explicit go-ahead.
 
 ---
 
@@ -104,19 +104,25 @@ powershell -ExecutionPolicy Bypass -File D:\DHONI\setup.ps1 install   # (run as 
 2. ✅ **Fix 2 — Grounding**: `identity.yaml`, skill registry (`/skills`), vault-citation answers, temperature 0.2, history 6 turns + rolling summary, model benchmark, **15/15 self-test passing**
    - Benchmark (same 15 questions, direct): **1.5B → 15/15 in 54.4s (3.6s avg)** · 3B → 15/15 in 120.9s (8.1s avg) → **1.5B stays default** (2.2× faster, 1.5 GB less RAM); 3B available via `DHONI_MODEL` env
 3. ✅ **Visual pass (2026-10-03, PR #8)**: black/gold HUD dashboard, orb watermark, always-on-top orb widget (top-left, `orb.ico`), screen vision `POST /screen` (qwen2.5vl:3b), 5 boot tasks
-4. ⬜ **Fix 3 — Act**: intent router, skills (reminders/memory/files/apps/system/munder), 3-tier safety, Approve/Deny, STOP, `actions.jsonl`
-5. ⬜ **Fix 4 — Voice**: Piper TTS out, faster-whisper in, mic button + hotkey, quiet hours, spoken greeting
-6. ⬜ **Fix 5 — Feel alive**: SSE streaming, JARVIS HUD (orb/panels/HUD-Chat-Lite), proactive reminders + ntfy
-7. ⬜ Later: phone app, mail/WhatsApp, laptop control, college portal, Money Print Turbo, hardening
+4. ✅ **Orb A–B (2026-10-05, PRs #10–#11)**: vector crystal orb art (`orb.svg` + renders), PySide6 `gateway/orb_window.py` with heartbeat states (idle/thinking/speaking/alert/capturing), dashboard state centerpiece, pythonw auto-restart task + gateway relaunch watchdog (kill→back ~8–14s), quit-flag, screen clamp
+5. ✅ **Voice out (2026-10-05, PR #11)**: **Kokoro-82M TTS** (`brain/tts.py`, benchmark-chosen: first sentence 2.88s < 3s rule; Piper kept on disk as fallback) → wav cache → `DhoniSpeak` player task in the user session; sentence-by-sentence speech on every /chat + /screen reply, idle model unload 60s, quiet hours 00:00–07:00, orb mute honored; **SCREEN audit passed** (capture on press only, 127.0.0.1 vision, `keep_alive: 0` proven, single overwritten screenshot)
+6. ⬜ **Fix 3 — Act**: intent router, skills (reminders/memory/files/apps/system/munder), 3-tier safety, Approve/Deny, STOP, `actions.jsonl`
+7. ⬜ **Fix 4 — Voice IN**: STT via `faster-whisper` (base/small, int8 CPU, free), mic button + hotword, spoken greeting, "boot = orb only / chat opens on voice" (needs STT; interim `dhoni.ps1 open`)
+8. ⬜ **Fix 5 — Feel alive**: SSE streaming, JARVIS HUD (orb/panels/HUD-Chat-Lite), proactive reminders + ntfy
+9. ⬜ Later: phone app, mail/WhatsApp, laptop control, college portal, Money Print Turbo, hardening
+
+**Free-tier rule (hard):** every component must run local/offline at zero cost (Ollama models, Kokoro/Piper ONNX, faster-whisper, on-device capture). If a needed feature has no free option — **ask Dhruv before using anything paid/cloud**.
+
+**Part D — cloud assist (daily-work bridge): PARKED.** Do not build until Dhruv types the exact phrase **"enable cloud assist"**. (Supersedes the old Gemini-bridge plan; if ever enabled it stays opt-in, `gemini.enabled` default off, key never committed.)
 
 ---
 
-## Next Session — Start Here (remind Dhruv of these 5 items first)
+## Next Session — Start Here
 
-Agreed at session close 2026-10-03 (repo at PR #8, `main` = `cb024df`). Work these 5 additions before resuming the roadmap:
+Updated 2026-10-05 (repo at PR #11). Parts A–C of the work order are **done**; open items:
 
-1. **DHONI orb + its look** — polish/redesign the orb art itself: new `gateway/static/orb.png` + `orb.ico` from Dhruv's chosen design, keep widget geometry (top-left, ~210×290), optionally animate the pulse (tk image frames or CSS if it moves to HTML).
-2. **Boot = orb only; chat opens on voice command** — at logon only the orb widget must open; the dashboard must NOT auto-open. Stop launching `DhoniDashboard` at logon (launch only `DhoniOrb`); open the chat solely when Dhruv says *"DHONI, open the orb/chat"* → voice intent → `schtasks /run /tn DhoniDashboard`. Depends on Fix 4 listening; interim fallback = `dhoni.ps1 open`. **Ask Dhruv:** should clicking the orb still open the chat, or stay voice-only?
-3. **Voice TTS module (Fix 4 core)** — `pip install piper-tts` + an en_US voice (~60 MB, e.g. `en_US-lessac-medium` → `D:\dhoni-data\voices`); add `brain/tts.py` (`speak(text)` → wav → play); gateway runs as SYSTEM so playback must happen in the user session (widget process or a session helper); STT via `faster-whisper` (`base`/`small`, int8 CPU) + mic button/hotword; wire greeting + per-reply speech with quiet hours.
-4. **Gemini daily-work bridge** — opt-in `skills/gemini_bridge.py` + daily scheduled task (~07:00): gather yesterday (chat digest, vault notes, `actions.jsonl`, system status) → Gemini API (free tier; `GEMINI_API_KEY` from `D:\dhoni-data\config.yaml` or user env — **never committed**) → daily summary stored as `D:\dhoni-data\vault\daily\YYYY-MM-DD.md` so DHONI's brain (vault RAG) picks it up, surfaced on orb/dashboard at open. Config flag `gemini.enabled` (default **off** — single deliberate cloud touchpoint; document the exception to the local-only rule).
-5. **Additional works** — Dhruv to enumerate at the start of the session (parked here on purpose).
+1. **STT + voice-open (Fix 4 IN)** — `faster-whisper` small/int8 (free, local), mic button on dashboard/orb + hotword; then wire "DHONI, open the chat" → `schtasks /run /tn DhoniDashboard`. **Ask Dhruv:** after STT, should *clicking* the orb still open the chat, or stay voice-only?
+2. **Boot = orb only** — stop auto-opening `DhoniDashboard` at logon (keep `DhoniOrb` + `DhoniSpeak`); chat opens via voice/click per (1).
+3. **Fix 3 — Act** (intent router + skills + safety tiers) per roadmap.
+4. **Manual check:** orb 1 Hz heartbeat while the screen is locked (lock the session once and confirm `orb_hb.txt` keeps updating).
+5. **Part D stays parked** until the exact phrase in the roadmap note above.

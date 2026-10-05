@@ -42,6 +42,11 @@ $oAction = New-ScheduledTaskAction -Execute $Pythonw -Argument "`"D:\DHONI\gatew
 Register-ScheduledTask -TaskName "DhoniOrb" -Action $oAction -Trigger $userTrig -Settings $oSettings -Force -ErrorAction Continue | Out-Null
 "registered DhoniOrb" | Out-File $out -Append
 
+# --- Speak player task (logon; pythonw; plays queued Kokoro wavs in the user session) ---
+$sAction = New-ScheduledTaskAction -Execute $Pythonw -Argument "`"D:\DHONI\gateway\speak_player.py`""
+Register-ScheduledTask -TaskName "DhoniSpeak" -Action $sAction -Trigger $userTrig -Settings $oSettings -Force -ErrorAction Continue | Out-Null
+"registered DhoniSpeak" | Out-File $out -Append
+
 # --- Capture task (on-demand, no trigger; runs in the user session for screenshots) ---
 $cAction = New-ScheduledTaskAction -Execute $Python -Argument "`"D:\DHONI\gateway\capture_screen.py`""
 Register-ScheduledTask -TaskName "DhoniCapture" -Action $cAction -Force -ErrorAction Continue | Out-Null
@@ -54,6 +59,7 @@ Start-ScheduledTask "DhoniGateway" -ErrorAction Continue
 "started gateway" | Out-File $out -Append
 Start-ScheduledTask "DhoniDashboard" -ErrorAction SilentlyContinue
 Start-ScheduledTask "DhoniOrb" -ErrorAction SilentlyContinue
+Start-ScheduledTask "DhoniSpeak" -ErrorAction SilentlyContinue
 
 Start-Sleep -Seconds 10
 
