@@ -347,7 +347,8 @@ def main():
             print(f"[listen] -> /chat {command[:70]!r}")
             try:
                 _post("/chat", data=json.dumps({"prompt": command}).encode("utf-8"),
-                      headers={"Content-Type": "application/json"}, timeout=180)
+                      headers={"Content-Type": "application/json", "X-Source": "voice"},
+                      timeout=180)
             except Exception as e:
                 print(f"[listen] /chat failed: {e}")
                 _set_state("idle")

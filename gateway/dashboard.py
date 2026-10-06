@@ -177,7 +177,7 @@ HTML_CONTENT = """<!DOCTYPE html>
                 addMsg('DHONI online. Local-only, zero-cost. Ask me anything - or press SCREEN to let me see your screen.', 'dhoni');
         }
 
-        async function sendMessage() {
+        async function sendMessage(voice) {
             const input = document.getElementById('user-input');
             const text = input.value.trim();
             if (!text) return;
@@ -189,7 +189,8 @@ HTML_CONTENT = """<!DOCTYPE html>
             try {
                 const res = await fetch('/chat', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: { 'Content-Type': 'application/json',
+                               'X-Source': voice ? 'voice' : 'typed' },
                     body: JSON.stringify({ prompt: text })
                 });
                 const data = await res.json();
@@ -226,7 +227,7 @@ HTML_CONTENT = """<!DOCTYPE html>
                         const data = await res.json();
                         if (data.text) {
                             document.getElementById('user-input').value = data.text;
-                            await sendMessage();
+                            await sendMessage(true);
                         } else {
                             addMsg('[mic] no speech heard', 'think');
                         }

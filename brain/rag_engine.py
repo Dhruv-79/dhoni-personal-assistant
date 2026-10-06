@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import requests
@@ -8,6 +9,8 @@ from brain.identity import identity_block
 OLLAMA_URL = "http://127.0.0.1:11434/api/chat"
 # DHONI_MODEL env overrides (used by benchmarks); identity.yaml records the deployed default
 MODEL_NAME = os.environ.get("DHONI_MODEL", "qwen2.5:1.5b")
+# Keep the model resident: a cold load measured 25.5s, warm ~2.1s (default unload = 5 min)
+KEEP_ALIVE = os.environ.get("DHONI_OLLAMA_KEEPALIVE", "4h")
 
 # Personal-data questions: if the vault doesn't contain it, the model must not invent it
 _SENSITIVE = re.compile(
@@ -46,7 +49,12 @@ def live_context():
         "- If you do not know or are not sure, say you don't know instead of inventing an answer."
     )
 
-def query_llm(prompt, system_prompt="", history=None, summary=None, model=None):
+def query_llm(prompt, system_prompt="", history=None, summary=None, model=None, on_text=None):
+    """One chat completion. Stream=True + keep_alive so replies start fast:
+    each complete sentence is handed to on_text(sentence) as soon as it is
+    generated (TTS can synth sentence 1 while the model still writes sentence 2),
+    and the full text is still returned for history/citations. on_text must be
+    cheap (queue.put) - it runs inline with the stream reader."""
     messages = []
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
@@ -59,18 +67,63 @@ def query_llm(prompt, system_prompt="", history=None, summary=None, model=None):
     payload = {
         "model": model or MODEL_NAME,
         "messages": messages,
-        "stream": False,
+        "stream": True,
+        "keep_alive": KEEP_ALIVE,
         "options": {"num_predict": 512, "temperature": 0.2}
     }
+    buf = ""
+    acc = ""
+    obj = {}
     try:
-        res = requests.post(OLLAMA_URL, json=payload, timeout=120)
-        if res.status_code == 200:
-            return res.json().get("message", {}).get("content", "").strip()
+        res = requests.post(OLLAMA_URL, json=payload, timeout=120, stream=True)
+        if res.status_code != 200:
+            res.close()
+            return f"[Error: Ollama returned {res.status_code}]"
+        for line in res.iter_lines():
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            if obj.get("error"):
+                res.close()
+                return acc or f"[Error: {obj['error']}]"
+            delta = (obj.get("message") or {}).get("content") or ""
+            if delta:
+                acc += delta
+                if on_text:
+                    buf += delta
+                    parts = re.split(r"(?<=[.!?])\s+", buf)
+                    if len(parts) > 1:
+                        for s in parts[:-1]:
+                            if s.strip():
+                                on_text(s.strip())
+                        buf = parts[-1]
+            if obj.get("done"):
+                break
+        res.close()
+        if on_text and buf.strip():
+            on_text(buf.strip())
+        # last stream object carries stats (also present in stream mode)
+        pe = obj.get("prompt_eval_duration", 0) / 1e9 if isinstance(obj, dict) else 0
+        ge = obj.get("eval_duration", 0) / 1e9 if isinstance(obj, dict) else 0
+        tn = obj.get("eval_count", 0) if isinstance(obj, dict) else 0
+        print(f"[rag] prompt_eval {pe:.2f}s gen {ge:.2f}s ({tn} tok, "
+              f"{(ge / tn * 1000 if tn else 0):.0f} ms/tok)")
+        return acc.strip()
     except Exception as e:
+        if acc:  # stream died mid-answer: keep what was already produced
+            print(f"[rag] stream error after {len(acc)} chars: {e}")
+            return acc.strip()
         return f"[Error connecting to Ollama: {e}]"
-    return "[Error: No response from model]"
 
-def answer_with_vault(user_query, history=None, summary=None, model=None):
+def strip_fake_cites(text):
+    """Public: drop fabricated [file] citations (safe to speak aloud)."""
+    return _FAKE_CITE.sub("", text or "").strip()
+
+def answer_with_vault(user_query, history=None, summary=None, model=None,
+                      on_text=None, voice=False):
     snippets = search_vault(user_query)
     context_text = "\n\n".join([f"[{s['filename']}]: {s['snippet']}" for s in snippets])
 
@@ -92,7 +145,14 @@ def answer_with_vault(user_query, history=None, summary=None, model=None):
         "say you do not know instead of guessing. Never reply with these rules themselves."
     )
     system = SYSTEM_PROMPT + "\n\n" + identity_block() + "\n\n" + live_context() + vault_rules
-    response = query_llm(prompt, system, history=history, summary=summary, model=model)
+    if voice:
+        # spoken replies: short = fast (generation dominates reply latency) and
+        # better UX. Lives in the SYSTEM role - models ignore tail-of-user nudges.
+        system += ("\n\nVoice mode: the user is SPEAKING and will hear this read aloud. "
+                   "Reply in ONE short sentence of at most 15 words. No preamble, "
+                   "no lists, no hedging.")
+    response = query_llm(prompt, system, history=history, summary=summary, model=model,
+                         on_text=on_text)
     if response.startswith("[Error"):
         return response
     if context_text:
