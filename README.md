@@ -8,7 +8,7 @@ DHONI (**D**ynamic **H**uman-**O**riented **N**eural **I**ntelligence) is a priv
 
 ## Quick Start (after restart you should not need any of this)
 
-DHONI starts itself at boot. The dashboard should open automatically at logon.
+DHONI starts itself at boot: the **orb widget opens at logon**; the dashboard opens **on demand** (click the orb, say "DHONI, you there … open the chat", or run `dhoni.ps1 open`).
 
 ```powershell
 # Check everything
@@ -29,6 +29,20 @@ powershell -ExecutionPolicy Bypass -File D:\DHONI\setup.ps1 uninstall
 | `http://localhost:8000/docs` | FastAPI interactive API docs |
 | `POST /screen` | Screen vision: describe the current screen via `qwen2.5vl:3b` (client image or `DhoniCapture` task shot) |
 
+### Ways to talk to DHONI (voice)
+
+| Way | How it works |
+|---|---|
+| **Wake phrase** | Say **"DHONI, you there"** → wait for **"Yes, sir."** → speak your command (e.g. "what time is it") |
+| **Hotkey** | Press **Ctrl+Alt+T** anywhere → speak immediately, no catchphrase |
+| **MIC button** | Dashboard → MIC → speak → STOP (push-to-talk; auto-sends, reply is spoken) |
+| **Orb click** | Click the orb → opens the chat |
+
+- Spoken replies arrive in **~5–7 s** from the end of your sentence (measured soak: STT 1.2–2.1 s + reply 2.2–3.8 s + pause/player ~1.5 s).
+- **Quiet hours 00:00–07:00** mute all spoken replies (voice still transcribes); the orb mute button mutes too.
+- Voice replies are kept to **one short sentence (≤15 words)** for speed; typed chats get full-length answers.
+- TTS engine = **Piper lessac-medium** (speed). Switch back anytime: `D:\dhoni-data\config\tts.json` → `"engine": "kokoro"`.
+
 ---
 
 ## How It Works
@@ -44,11 +58,14 @@ Browser dashboard → FastAPI gateway (:8000) → RAG engine
 ### Boot & self-healing (Task Scheduler, free, no extra software)
 | Task | Trigger | Runs as | Purpose |
 |---|---|---|---|
-| `DhoniGateway` | At startup | SYSTEM | Chat server; serves immediately, warms Ollama in a background thread |
-| `DhoniWatchdog` | At startup (5-min loop) | SYSTEM | Checks gateway/Ollama/vault; auto-restarts failures; writes heartbeat |
+| `DhoniGateway` | At startup | SYSTEM | Chat server; serves immediately, warms Ollama/STT/TTS in background threads |
+| `DhoniWatchdog` | At startup (5-min loop) | SYSTEM | Checks gateway/Ollama/vault/orb; auto-restarts failures; writes heartbeat |
+| `DhoniOrb` | At logon | You | PySide6 orb widget (always-on-top, state heartbeat: idle/thinking/speaking/…) |
+| `DhoniSpeak` | At logon | You | Plays spoken replies in the user session (winsound; quiet/mute gates) |
+| `DhoniListen` | At logon | You | Wake phrase "DHONI, you there" + **Ctrl+Alt+T** hotkey → transcribe → chat → speak |
 | `DhoniDashboard` | On demand (orb click / voice / `dhoni.ps1 open`) | You | Opens dashboard full-screen in Chrome app mode (no logon auto-open since 2026-10-05) |
 
-Logs: `D:\dhoni-data\logs\` — `gateway.log`, `watchdog.log`, `heartbeat.log`.
+Logs: `D:\dhoni-data\logs\` — `gateway.log`, `watchdog.log`, `heartbeat.log`, `listen.log`, `speak.log`.
 
 ### Directories
 | Path | Contents |
@@ -68,10 +85,10 @@ python -m pytest tests/ -q                            # 17 unit tests
 python tests/selftest.py                              # 15-question acceptance (live gateway) — currently 15/15
 python tests/selftest.py --direct --model qwen2.5:3b  # model benchmark mode
 python brain\cli.py                                   # terminal chat
-git push origin feature/dhoni-release                 # push work (PRs #1–#4 merged to master)
+git push origin feature/dhoni-release                 # push work (PRs #1–#14 merged to main)
 ```
 
-**Repo:** `github.com/Dhruv-79/dhoni-personal-assistant` (private) — default branch `master` (= main), work branch `feature/dhoni-release`.
+**Repo:** `github.com/Dhruv-79/dhoni-personal-assistant` (private) — default branch `main`, work branch `feature/dhoni-release` (kept in sync with main after each merge).
 
 ### Restore on a fresh machine
 ```powershell
@@ -106,12 +123,11 @@ powershell -ExecutionPolicy Bypass -File D:\DHONI\setup.ps1 install   # (run as 
 3. ✅ **Visual pass (2026-10-03, PR #8)**: black/gold HUD dashboard, orb watermark, always-on-top orb widget (top-left, `orb.ico`), screen vision `POST /screen` (qwen2.5vl:3b), 5 boot tasks
 4. ✅ **Orb A–B (2026-10-05, PRs #10–#11)**: vector crystal orb art (`orb.svg` + renders), PySide6 `gateway/orb_window.py` with heartbeat states (idle/thinking/speaking/alert/capturing), dashboard state centerpiece, pythonw auto-restart task + gateway relaunch watchdog (kill→back ~8–14s), quit-flag, screen clamp
 5. ✅ **Voice out (2026-10-05, PR #11)**: **Kokoro-82M TTS** (`brain/tts.py`, benchmark-chosen: first sentence 2.88s < 3s rule; Piper kept on disk as fallback) → wav cache → `DhoniSpeak` player task in the user session; sentence-by-sentence speech on every /chat + /screen reply, idle model unload, quiet hours 00:00–07:00, orb mute honored; **SCREEN audit passed** (capture on press only, 127.0.0.1 vision, `keep_alive: 0` proven, single overwritten screenshot)
-6. ⬜ **Fix 3 — Act**: intent router, skills (reminders/memory/files/apps/system/munder), 3-tier safety, Approve/Deny, STOP, `actions.jsonl`
-7. ✅ **Voice IN (2026-10-05, PR #12)**: **faster-whisper small/int8** (`brain/stt.py`, model in `D:\dhoni-data\stt\models`, idle-unload 120s) + `POST /listen` (browser mic `audio/webm` or hotword daemon `audio/wav`) + dashboard **MIC** push-to-talk (dictate → auto-send, spoken reply) + **`DhoniListen` hotword daemon**: vosk streaming wake phrase **"DHONI, you there"** (model in `D:\dhoni-data\stt\vosk`) → "Yes, sir." ack → conversation window (2s pause / 9s deadline) → whisper transcribes → wake stripped → `/chat` → spoken reply. Boot = orb only (no dashboard at logon). *E2E proven live: wake `'tony you there'` → chat → 3.61s spoken answer played.*
+6. ✅ **Voice IN (2026-10-05, PR #12)**: **faster-whisper** (`brain/stt.py`, model in `D:\dhoni-data\stt\models`; default later switched to **base.en** for speed — see item 8) + `POST /listen` (browser mic `audio/webm` or hotword daemon `audio/wav`) + dashboard **MIC** push-to-talk (dictate → auto-send, spoken reply) + **`DhoniListen` hotword daemon**: vosk streaming wake phrase **"DHONI, you there"** (model in `D:\dhoni-data\stt\vosk`) → "Yes, sir." ack → conversation window (2s pause / 9s deadline) → whisper transcribes → wake stripped → `/chat` → spoken reply. Boot = orb only (no dashboard at logon). *E2E proven live: wake `'tony you there'` → chat → 3.61s spoken answer played.*
+7. ✅ **Talk switch + reply speed (2026-10-06, PRs #13–#14)**: **Ctrl+Alt+T** global hotkey starts a conversation without the wake phrase (Windows `RegisterHotKey`, no deps; `X-Source: manual` voice intents). **Voice reply latency 18–20 s → ~5–7 s** (`X-Source: voice`): faster-whisper **base.en** (2.6× faster, same accuracy on 3/3 bench clips), **Piper lessac-medium default TTS** (RTF ~0.2 ≈ 0.3–1 s/sentence vs Kokoro's 5–6 s — `config/tts.json {"engine": "kokoro"}` reverts), streaming LLM → per-sentence speech queue (sentence 1 speaks while the rest generates), `keep_alive 4h` + boot preload of LLM (both prompt prefixes) + whisper + Piper, Ollama/llama-server **AboveNormal** priority, voice-mode system brevity rule (≤15 words), voice history cut to last 2 turns. Measured soak: chat→first-wav **2.2–3.8 s median**, STT 1.2–2 s. *Also fixed: conversation-loop double audio-append (9 s window → 18 s clip).*
 8. ⬜ **Fix 3 — Act**: intent router, skills (reminders/memory/files/apps/system/munder), 3-tier safety, Approve/Deny, STOP, `actions.jsonl`
-9. ✅ **Talk switch + reply speed (2026-10-06, PR #13–#14)**: **Ctrl+Alt+T** global hotkey starts a conversation without the wake phrase (Windows `RegisterHotKey`, no deps; `X-Source: manual` voice intents). **Voice reply latency 18–20 s → ~5–7 s** (`X-Source: voice`): faster-whisper **base.en** (2.6× faster, same accuracy on 3/3 bench clips), **Piper lessac-medium default TTS** (RTF ~0.2 ≈ 0.3–1 s/sentence vs Kokoro's 5–6 s — `config/tts.json {"engine": "kokoro"}` reverts), streaming LLM → per-sentence speech queue (sentence 1 speaks while the rest generates), `keep_alive 4h` + boot preload of LLM (both prompt prefixes) + whisper + Piper, Ollama/llama-server **AboveNormal** priority, voice-mode system brevity rule (≤15 words), voice history cut to last 2 turns. Measured soak: chat→first-wav **2.2–3.8 s median**, STT 1.2–2 s. *Also fixed: conversation-loop double audio-append (9 s window → 18 s clip).*
-10. ⬜ **Fix 5 — Feel alive**: SSE streaming, JARVIS HUD (orb/panels/HUD-Chat-Lite), proactive reminders + ntfy
-11. ⬜ Later: phone app, mail/WhatsApp, laptop control, college portal, Money Print Turbo, hardening
+9. ⬜ **Fix 5 — Feel alive**: SSE streaming, JARVIS HUD (orb/panels/HUD-Chat-Lite), proactive reminders + ntfy
+10. ⬜ Later: phone app, mail/WhatsApp, laptop control, college portal, Money Print Turbo, hardening
 
 **Free-tier rule (hard):** every component must run local/offline at zero cost (Ollama models, Kokoro/Piper ONNX, faster-whisper, on-device capture). If a needed feature has no free option — **ask Dhruv before using anything paid/cloud**.
 
