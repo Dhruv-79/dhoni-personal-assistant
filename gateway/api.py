@@ -11,7 +11,7 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
-from brain.rag_engine import answer_with_vault, query_llm
+from brain.rag_engine import answer_with_vault, query_llm, strip_fake_cites
 from memory.memory_manager import get_fact, set_fact
 from brain.tool_executor import run_safe_command
 from scheduler.task_queue import enqueue_task, process_tasks
@@ -111,6 +111,51 @@ def _speak_async(text):
     except Exception as e:
         print(f"[tts] speak failed: {e}")
 
+
+# ---- progressive speech: sentences stream out of the LLM into this queue ----
+# Worker synthesizes+enqueues each sentence as it arrives (sentence 1 speaks while
+# the model is still generating the rest) - saves ~3-5s vs waiting for the full reply.
+import queue as _queue
+_SPOKEN_Q = _queue.Queue()
+_SPQ_STARTED = False
+_SPQ_LOCK = threading.Lock()
+
+
+def _spoken_worker():
+    while True:
+        s = _SPOKEN_Q.get()
+        if s is None:
+            continue
+        try:
+            from brain import tts
+            tts.speak(s)  # gates re-checked inside; per-sentence enqueue keeps order
+        except Exception as e:
+            print(f"[tts] speak failed: {e}")
+
+
+def _ensure_spoken_worker():
+    global _SPQ_STARTED
+    with _SPQ_LOCK:
+        if not _SPQ_STARTED:
+            threading.Thread(target=_spoken_worker, daemon=True).start()
+            _SPQ_STARTED = True
+
+
+def _tts_gate_reason():
+    """Why speech would be skipped right now, or None if speech is allowed."""
+    try:
+        from brain import tts
+        cfg = tts.load_cfg()
+        if not cfg.get("enabled", True):
+            return "disabled"
+        if tts.quiet_hours_now(cfg):
+            return "quiet_hours"
+        if tts.muted():
+            return "muted"
+        return None
+    except Exception as e:
+        return f"error: {e}"
+
 _set_orb_state("idle")
 
 @app.get("/orb/state")
@@ -177,8 +222,10 @@ async def listen_endpoint(request: Request):
     body = await request.body()
     source = request.headers.get("x-source", "mic")
     if request.headers.get("x-warm") == "1":
-        # hotword daemon woke up: overlap the ~6.5s whisper load with the recording
+        # hotword daemon woke up: overlap the whisper load AND the Kokoro engine
+        # load with the user's speaking/recording time (saves ~6s at reply time)
         threading.Thread(target=_warm_stt, daemon=True).start()
+        threading.Thread(target=_warm_tts, daemon=True).start()
         return {"text": "", "action": None, "warmed": True}
     if not body:
         return {"text": "", "action": None, "seconds": 0.0}
@@ -306,7 +353,7 @@ def status_endpoint():
     }
 
 @app.post("/chat")
-def chat_endpoint(req: ChatRequest):
+def chat_endpoint(req: ChatRequest, request: Request):
     global ollama_ready
     if not ollama_ready:
         if _url_up(OLLAMA_TAGS, timeout=2):
@@ -315,10 +362,36 @@ def chat_endpoint(req: ChatRequest):
             return {"response": "[DHONI is warming up Ollama - wait ~10 seconds and resend]"}
     t0 = time.time()
     _set_orb_state("thinking")
-    threading.Thread(target=_warm_tts, daemon=True).start()
+    threading.Thread(target=_warm_tts, daemon=True).start()  # idempotent; overlaps prompt eval
+    # voice = hotword/Ctrl+Alt+T/MIC: short answers cut generation ~3x and suit
+    # speaking (typed chats keep full-length replies)
+    is_voice = (request.headers.get("x-source") or "").lower() == "voice"
     try:
         _trim_history()
-        response = answer_with_vault(req.prompt, history=chat_history.copy(), summary=chat_summary or None)
+        # progressive speech: sentences queue into the worker as the LLM streams them
+        gate = _tts_gate_reason()
+        if gate:
+            print(f"[tts] not spoken: {gate}")
+        else:
+            _ensure_spoken_worker()
+
+        def _on_sentence(s):
+            s = strip_fake_cites(s)
+            if s:
+                _SPOKEN_Q.put(s)
+
+        # voice: keep only the last 2 turns (history tokens are re-evaluated every
+        # call and are NOT part of the cached system prefix) - voice commands are
+        # short and rarely need long context; typed chats keep full history
+        history = chat_history.copy()
+        summary = chat_summary or None
+        if is_voice:
+            history = history[-2:]
+            summary = None
+        response = answer_with_vault(req.prompt, history=history,
+                                     summary=summary,
+                                     on_text=None if gate else _on_sentence,
+                                     voice=is_voice)
         if response.startswith("[Error"):
             raise RuntimeError(response)
         chat_history.append({"role": "user", "content": req.prompt})
@@ -326,7 +399,6 @@ def chat_endpoint(req: ChatRequest):
         if len(chat_history) > MAX_HISTORY:
             del chat_history[: len(chat_history) - MAX_HISTORY]
         print(f"[chat] {datetime.now().isoformat(timespec='seconds')} {req.prompt[:60]!r} -> {len(response)} chars in {time.time() - t0:.1f}s")
-        threading.Thread(target=_speak_async, args=(response,), daemon=True).start()
         return {"response": response}
     except Exception as e:
         print(f"[chat] {datetime.now().isoformat(timespec='seconds')} {req.prompt[:60]!r} -> ERROR {e}")
@@ -437,6 +509,7 @@ def ollama_warmup(max_seconds=180):
         if _url_up(OLLAMA_TAGS, timeout=2):
             ollama_ready = True
             print(f"[gateway] Ollama ready after {int(time.time() - t0)}s warm-up")
+            threading.Thread(target=_preload_llm, daemon=True).start()
             return True
         if attempt < len(delays) and time.time() - t0 >= delays[attempt]:
             ensure_ollama()
@@ -444,6 +517,48 @@ def ollama_warmup(max_seconds=180):
         time.sleep(2)
     print(f"[gateway] WARNING: Ollama not answering after {max_seconds}s; chats will report warm-up")
     return False
+
+
+def _preload_llm():
+    """Warm Ollama with the REAL grounding prompt (the identical system prefix is
+    what Ollama's prompt cache reuses - a bare 'hi' would not warm it) and load
+    faster-whisper. Cold costs measured: model load up to 25.5s, first prompt-eval
+    3.6-29s, whisper base.en load ~8.4s - all paid once at boot instead of on the
+    user's first command."""
+    try:
+        from brain.rag_engine import answer_with_vault
+        t0 = time.time()
+        r = answer_with_vault("hello")
+        print(f"[gateway] LLM preloaded in {time.time() - t0:.1f}s -> {r[:40]!r}")
+        # second prefix: voice-mode system prompt (different prefix - cold eval of it
+        # measured 18.9s under load; warm it here so no voice command ever pays it)
+        t0 = time.time()
+        r = answer_with_vault("hello", voice=True)
+        print(f"[gateway] LLM voice prefix warmed in {time.time() - t0:.1f}s -> {r[:40]!r}")
+    except Exception as e:
+        print(f"[gateway] LLM preload failed: {e}")
+    try:
+        from brain import stt
+        t0 = time.time()
+        stt.warm()
+        print(f"[gateway] STT preloaded in {time.time() - t0:.1f}s")
+    except Exception as e:
+        print(f"[gateway] STT preload failed: {e}")
+    try:
+        # under user load (Chrome etc at 80%+) Ollama generation starved at NORMAL
+        # priority (4-6 tok/s). Boost BOTH the serve process AND its child
+        # llama-server.exe (priority does not inherit across process creation) so
+        # replies stay interactive; AboveNormal still yields to the foreground app.
+        import subprocess
+        subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "Get-Process ollama, llama-server -ErrorAction SilentlyContinue | "
+             "ForEach-Object { $_.PriorityClass = 'AboveNormal' }"],
+            capture_output=True, timeout=15,
+            creationflags=subprocess.CREATE_NO_WINDOW)
+        print("[gateway] ollama + llama-server priority set to AboveNormal")
+    except Exception as e:
+        print(f"[gateway] ollama priority step failed: {e}")
 
 
 def wait_for_ollama(max_seconds=180):

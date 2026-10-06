@@ -1,10 +1,10 @@
-"""Local STT for DHONI - faster-whisper small int8 (offline, zero-cost).
+"""Local STT for DHONI - faster-whisper (offline, zero-cost).
 
-Benchmark 2026-10-05: small/int8 chosen (free, ~500MB RAM, CPU-only; model in
-D:\\dhoni-data\\stt\\models, downloaded once from HuggingFace - MIT licensed).
-Nothing here touches the network after that first download.
-Input: audio bytes in any container PyAV decodes (wav / webm+opus from the
-browser mic button / anything the hotword daemon sends).
+Benchmark 2026-10-05: model in D:\\dhoni-data\\stt\\models (HuggingFace, MIT, one-time
+download - nothing touches the network after). Compared on 3 known-text Kokoro clips:
+  base.en: load ~1s (cached), transcribe 1.7-1.8s per clip, 3/3 perfect -> CHOSEN
+  small:   load ~6s,    transcribe 4.4-4.8s per clip, 3/3 perfect (2.6x slower, no gain)
+Config D:\\dhoni-data\\config\\stt.json may override model_size (e.g. "small").
 The gateway runs as SYSTEM (no mic) - it only does CPU inference on bytes
 handed to it by user-session clients (dashboard button, DhoniListen daemon).
 """
@@ -15,10 +15,9 @@ import os
 import threading
 import time
 
-MODEL_SIZE = "small"
 DOWNLOAD_ROOT = r"D:\dhoni-data\stt\models"
 CFG_PATH = r"D:\dhoni-data\config\stt.json"
-DEFAULT_CFG = {"idle_unload_s": 120, "language": "en", "cpu_threads": 4}
+DEFAULT_CFG = {"model_size": "base.en", "idle_unload_s": 120, "language": "en", "cpu_threads": 4}
 
 _model = None
 _model_lock = threading.Lock()
@@ -42,7 +41,7 @@ def load_cfg():
 def _load_model():
     from faster_whisper import WhisperModel
     cfg = load_cfg()
-    return WhisperModel(MODEL_SIZE, device="cpu", compute_type="int8",
+    return WhisperModel(cfg.get("model_size", "base.en"), device="cpu", compute_type="int8",
                         cpu_threads=int(cfg.get("cpu_threads", 4)),
                         download_root=DOWNLOAD_ROOT)
 
