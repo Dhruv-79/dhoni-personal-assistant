@@ -7,3 +7,9 @@ credentials/
 __pycache__/
 *.pyc
 .DS_Store
+.pytest_cache/
+*.wav
+*.m4a
+*.zip
+rvc/out/
+rvc/**/__pycache__/
