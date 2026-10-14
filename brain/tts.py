@@ -32,7 +32,7 @@ ORB_CFG_PATH = r"D:\dhoni-data\config\orb_window.json"
 RVC_WEIGHTS_DIR = r"D:\dhoni-data\tts\rvc\weights"
 RVC_REPO = r"D:\dhoni-data\tts\rvc\rvc"
 VOICE = "af_heart"
-DEFAULT_CFG = {"engine": "piper", "quiet_start": 0, "quiet_end": 7,
+DEFAULT_CFG = {"engine": "auto", "quiet_start": 0, "quiet_end": 7,
                "idle_unload_s": 86400, "enabled": True,
                "rvc_index_rate": 0.75, "rvc_pitch": 0, "rvc_f0_method": "pm",
                "rvc_backend": "onnx",
@@ -229,8 +229,30 @@ def muted():
         return False
 
 
+def _rvc_available():
+    return (os.path.exists(os.path.join(RVC_WEIGHTS_DIR, "dhoni_infer.pth"))
+            and os.path.exists(os.path.join(RVC_WEIGHTS_DIR, "config.json")))
+
+
 def _want_kind(cfg=None):
-    return (cfg or load_cfg()).get("engine", "piper").lower()
+    kind = (cfg or load_cfg()).get("engine", "piper").lower()
+    if kind == "auto":
+        # auto voice mode: muscular (RVC) voice when the model exists, else Piper
+        kind = "rvc" if _rvc_available() else "piper"
+    return kind
+
+
+def _load_engine_safe(kind):
+    """Load engine; auto-fallback rvc -> piper when the RVC model can't load."""
+    global _rvc
+    try:
+        return kind, _load_engine(kind)
+    except Exception as e:
+        if kind != "rvc":
+            raise
+        _log(f"rvc engine load failed ({e}); auto-fallback to piper")
+        _rvc = None
+        return "piper", _load_engine("piper")
 
 
 def _load_engine(kind):
@@ -267,7 +289,7 @@ def warm():
             gc.collect()
         if _engine is None:
             t0 = time.time()
-            _engine = _load_engine(kind)
+            kind, _engine = _load_engine_safe(kind)
             _engine_kind = kind
             _log(f"{kind} engine loaded in {time.time() - t0:.2f}s")
         _reset_unload_timer()
@@ -305,6 +327,7 @@ def synth(text):
     import soundfile as sf
     cfg = load_cfg()
     kind = _want_kind(cfg)
+    want = kind  # requested voice (cache/fallback decisions); kind may drop to piper
     voice_tag = VOICE if kind == "kokoro" else ("rvc" if kind == "rvc" else "lessac-medium")
     key = hashlib.sha1(f"{kind}|{voice_tag}|{text}".encode("utf-8")).hexdigest()
     path = os.path.join(CACHE_DIR, key + ".wav")
@@ -313,7 +336,7 @@ def synth(text):
     os.makedirs(CACHE_DIR, exist_ok=True)
     with _engine_lock:
         if _engine is None or _engine_kind != kind:
-            _engine = _load_engine(kind)
+            kind, _engine = _load_engine_safe(kind)
             _engine_kind = kind
         base_kind = "piper" if kind == "rvc" else kind
         if base_kind == "kokoro":
@@ -327,19 +350,26 @@ def synth(text):
             samples = np.frombuffer(b"".join(c.audio_int16_bytes for c in chunks),
                                     dtype=np.int16)
         converted = True
-        if kind == "rvc" and _rvc is not None:
-            import numpy as np
-            # trim head/tail silence (cuts RVC frames, same speech)
-            peak = float(np.abs(samples).max() or 1)
-            thr = 0.01 * peak
-            nz = np.nonzero(np.abs(samples) > thr)[0]
-            if len(nz):
-                samples = samples[max(0, nz[0] - 1000): min(len(samples), nz[-1] + 2000)]
-            samples_f = samples.astype(np.float32) / 32768.0
-            samples_f, sr, converted = _rvc.convert(samples_f, sr)
-            samples = (samples_f * 32767).astype(np.int16)
+        if want == "rvc":
+            if _rvc is None:
+                converted = False
+            else:
+                try:
+                    import numpy as np
+                    # trim head/tail silence (cuts RVC frames, same speech)
+                    peak = float(np.abs(samples).max() or 1)
+                    thr = 0.01 * peak
+                    nz = np.nonzero(np.abs(samples) > thr)[0]
+                    if len(nz):
+                        samples = samples[max(0, nz[0] - 1000): min(len(samples), nz[-1] + 2000)]
+                    samples_f = samples.astype(np.float32) / 32768.0
+                    samples_f, sr, converted = _rvc.convert(samples_f, sr)
+                    samples = (samples_f * 32767).astype(np.int16)
+                except Exception as e:
+                    _log(f"rvc convert failed; auto-fallback to piper audio: {e}")
+                    converted = False
         _reset_unload_timer()
-    if kind == "rvc" and not converted:
+    if want == "rvc" and not converted:
         path = path.replace(".wav", ".fallback.wav")  # never cache piper audio as rvc
     tmp = path + ".tmp"
     sf.write(tmp, samples, sr, format="WAV", subtype="PCM_16")
