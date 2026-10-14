@@ -33,9 +33,10 @@ RVC_WEIGHTS_DIR = r"D:\dhoni-data\tts\rvc\weights"
 RVC_REPO = r"D:\dhoni-data\tts\rvc\rvc"
 VOICE = "af_heart"
 DEFAULT_CFG = {"engine": "piper", "quiet_start": 0, "quiet_end": 7,
-               "idle_unload_s": 600, "enabled": True,
-               "rvc_index_rate": 0.75, "rvc_pitch": 0, "rvc_f0_method": "rmvpe",
-               "rvc_backend": "onnx"}
+               "idle_unload_s": 86400, "enabled": True,
+               "rvc_index_rate": 0.75, "rvc_pitch": 0, "rvc_f0_method": "pm",
+               "rvc_backend": "onnx",
+               "ready_on_start": True, "ready_phrase": "Ready boss, lets get going"}
 
 _engine = None
 _engine_kind = None

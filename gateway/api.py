@@ -112,6 +112,34 @@ def _speak_async(text):
         print(f"[tts] speak failed: {e}")
 
 
+def _boot_ready_sequence():
+    """Boot-time readiness: pre-load the TTS engine, then announce it.
+
+    Runs once at gateway start so the user never pays the ~35s RVC/ONNX
+    engine load at first speak — and hears the ready phrase as confirmation
+    that the voice module is up. Config in tts.json: ready_on_start /
+    ready_phrase. speak() still applies enabled/quiet-hours gates.
+    """
+    try:
+        from brain import tts
+        cfg = tts.load_cfg()
+    except Exception as e:
+        print(f"[boot] ready-sequence cfg failed: {e}")
+        cfg = {}
+    if not cfg.get("ready_on_start", True):
+        return
+    # give logon-triggered tasks (player, orb, listen) a head start so the
+    # ready phrase is played as soon as the user session is up
+    time.sleep(20)
+    t0 = time.time()
+    _warm_tts()
+    print(f"[boot] tts warm done in {time.time() - t0:.1f}s")
+    phrase = str(cfg.get("ready_phrase") or "Ready boss, lets get going").strip()
+    if phrase:
+        print(f"[boot] announcing readiness: {phrase!r}")
+        _speak_async(phrase)
+
+
 # ---- progressive speech: sentences stream out of the LLM into this queue ----
 # Worker synthesizes+enqueues each sentence as it arrives (sentence 1 speaks while
 # the model is still generating the rest) - saves ~3-5s vs waiting for the full reply.
@@ -651,4 +679,5 @@ if __name__ == "__main__":
     _write_pidfile()
     threading.Thread(target=ollama_warmup, daemon=True).start()
     threading.Thread(target=_orb_watch_loop, daemon=True).start()
+    threading.Thread(target=_boot_ready_sequence, daemon=True).start()
     uvicorn.run(app, host="0.0.0.0", port=8000)
