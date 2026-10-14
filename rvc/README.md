@@ -19,3 +19,5 @@ Private voice-clone overlay for DHONI's TTS output. 100% free tier, local-only d
 - Kaggle free tier: 30 GPU-hours/week; this job ≈ 1–3 h.
 - Model is for private local use in DHONI only — never publish or use to impersonate.
 - Voice-path integration (engine toggle: fast Piper default / Dhoni mask on command) lands at test time.
+
+5. **Inference latency (CPU)** - `scripts/export_onnx.py` converts the infer checkpoint to `D:\dhoni-data\tts\rvc\onnx\net_g_v2_fp32.onnx` (dynamic T, opset 18; ONNX-vs-torch SNR 9.6 dB >= 9.4 dB natural seed-jitter baseline; ORT fp32 ~1.8x torch on EMPEROR-79; int8 quantization rejected - slower and lower SNR on this CPU). Two source patches are required in the runtime clone (`D:\dhoni-data\tts\rvc\rvc`) for export: `infer/module/attentions.py` relative-position helpers rewritten with `torch.cat` + computed zeros instead of `F.pad`/`int(length)` (broke dynamic shapes), and `infer/module/models.py` `_f02sine` arange gets `dtype=f0.dtype` (ONNX Mul is type-strict). With threads=8, 0.1s pipeline pad and silence trim: reply latency 16-18 s -> ~7 s per sentence (`brain/tts.py` selects backend via `rvc_backend` in config).
