@@ -1,8 +1,8 @@
-﻿# DHONI â€” Local-Only Personal Assistant (JARVIS-style)
+# DHONI â€” Local-Only Personal Assistant (JARVIS-style)
 
 DHONI (**D**ynamic **H**uman-**O**riented **N**eural **I**ntelligence) is a private, 100% local, zero-cost personal assistant running on **EMPEROR-79** (Windows 11, i5-8365U, 8 GB RAM). No cloud APIs, no subscriptions, no telemetry â€” powered entirely by local Ollama (`qwen2.5:1.5b`) and SQLite.
 
-> Status: **Fix 1 (LIVE) + Fix 2 (grounding) + visual polish + orb Aâ€“B + voice OUT (TTS) + voice IN (whisper STT, "DHONI, you there" wake + Ctrl+Alt+T talk switch, mic button, boot = orb only) + reply-speed pass (voice replies ~5â€“7 s) complete.** Next: Fix 3 (skills/actions), Fix 5 (HUD/SSE). Free-tier/local-only always â€” cloud needs Dhruv's explicit go-ahead.
+> Status: **Fix 1 (LIVE) + Fix 2 (grounding) + visual polish + orb Aâ€“B + voice OUT (TTS) + voice IN (whisper STT, "DHONI, you there" wake + Ctrl+Alt+T talk switch, mic button, reply-speed pass + muscular AI-trained voice (RVC clone, ONNX-fast, auto mode with Piper fallback) + boot-ready (gateway pre-warms voice at startup and speaks "Ready boss, lets get going") complete.** Next: Fix 3 (skills/actions), Fix 5 (HUD/SSE). Free-tier/local-only always â€” cloud needs Dhruv's explicit go-ahead.
 
 ---
 
@@ -41,7 +41,7 @@ powershell -ExecutionPolicy Bypass -File D:\DHONI\setup.ps1 uninstall
 - Spoken replies arrive in **~5â€“7 s** from the end of your sentence (measured soak: STT 1.2â€“2.1 s + reply 2.2â€“3.8 s + pause/player ~1.5 s).
 - **Quiet hours 00:00â€“07:00** mute all spoken replies (voice still transcribes); the orb mute button mutes too.
 - Voice replies are kept to **one short sentence (â‰¤15 words)** for speed; typed chats get full-length answers.
-- TTS engine = **Piper lessac-medium** (speed). Switch back anytime: `D:\dhoni-data\config\tts.json` â†’ `"engine": "kokoro"`.
+- Default voice = **muscular AI-trained voice** (deep RVC clone, ~7 s/sentence on CPU via ONNX; plain Piper is used automatically as fallback if the voice model is unavailable). Manual overrides: say **"DHONI voice"** or **"normal voice"**, or set `"engine": "auto" | "rvc" | "piper"` in `D:\dhoni-data\config\tts.json`.
 
 ---
 
@@ -77,9 +77,9 @@ Logs: `D:\dhoni-data\logs\` â€” `gateway.log`, `watchdog.log`, `heartbeat.l
 
 ---
 
-## MS Dhoni voice (RVC)
+## Muscular AI-trained voice (RVC)
 
-Dhoni voice-clone overlay (training tooling lives in `rvc/`): cleaned interview dataset -> Kaggle free-T4 RVC v2 training (offline kernel, ~1-3 h, free tier) -> `dhoni_rvc_model.zip` in `D:\dhoni-data\tts\rvc\weights\`. Local CPU training is not viable (~21 s/iter). Integration into the voice path (fast Piper default / Dhoni mask toggle) lands at test time. See `rvc/README.md`.
+DHONI's default speaking voice is a **muscular AI-trained voice** â€" an RVC v2 clone trained on cleaned interview audio (training tooling lives in `rvc/`): Kaggle free-T4 offline kernel (~1-3 h, free tier) -> `dhoni_infer.pth` in `D:\dhoni-data\tts\rvc\weights\`. Local CPU training is not viable (~21 s/iter). Live path: Piper synth -> RVC convert through ONNX Runtime (~7 s/sentence on EMPEROR-79; export + patches documented in `rvc/README.md`), with automatic fallback to plain Piper if the model fails to load or convert. At boot the gateway pre-warms the engine and announces **"Ready boss, lets get going"** when the voice is live. Manual toggle: say **"DHONI voice"** / **"normal voice"**.
 ## Development
 
 ```powershell
