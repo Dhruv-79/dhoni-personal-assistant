@@ -205,11 +205,37 @@ class ChatRequest(BaseModel):
 # ---- voice intent (hotword flow: command text -> action, no dashboard open needed) ----
 import re
 _OPEN_INTENT = re.compile(r"\b(open|show|bring up|launch|start)\b[^.?!]*\b(chat|dashboard|hud|orb|interface)\b", re.I)
+_DHONI_VOICE = re.compile(r"\b(dhoni voice|dhoni mask|use dhoni|switch to dhoni|sound like dhoni)\b", re.I)
+_PIPER_VOICE = re.compile(r"\b(piper voice|normal voice|regular voice|switch to piper|use piper)\b", re.I)
 
 
 def _voice_intent(text):
     """Return an action name if the transcribed text is a control command, else None."""
-    return "open_dashboard" if text and _OPEN_INTENT.search(text) else None
+    if not text:
+        return None
+    if _OPEN_INTENT.search(text):
+        return "open_dashboard"
+    if _DHONI_VOICE.search(text):
+        return "voice_dhoni"
+    if _PIPER_VOICE.search(text):
+        return "voice_piper"
+    return None
+
+
+def _set_voice_engine(engine):
+    """Switch TTS engine in config. Returns the new engine name."""
+    import json as _json
+    cfg_path = r"D:\dhoni-data\config\tts.json"
+    try:
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            cfg = _json.load(f)
+    except Exception:
+        cfg = {}
+    cfg["engine"] = engine
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        _json.dump(cfg, f)
+    print(f"[voice] engine -> {engine}")
+    return engine
 
 
 @app.post("/listen")
@@ -244,6 +270,16 @@ async def listen_endpoint(request: Request):
             threading.Thread(target=_speak_async,
                              args=("Opening the dashboard, sir.",), daemon=True).start()
             print(f"[listen] {datetime.now().isoformat(timespec='seconds')} hotword action=open_dashboard {text[:60]!r}")
+        elif action == "voice_dhoni":
+            _set_voice_engine("rvc")
+            threading.Thread(target=_speak_async,
+                             args=("Dhoni voice enabled, sir.",), daemon=True).start()
+            print(f"[listen] {datetime.now().isoformat(timespec='seconds')} voice -> rvc")
+        elif action == "voice_piper":
+            _set_voice_engine("piper")
+            threading.Thread(target=_speak_async,
+                             args=("Normal voice restored, sir.",), daemon=True).start()
+            print(f"[listen] {datetime.now().isoformat(timespec='seconds')} voice -> piper")
         else:
             print(f"[listen] {datetime.now().isoformat(timespec='seconds')} {source} -> {text[:60]!r} in {r['seconds']}s")
         return {"text": text, "action": action, "seconds": r["seconds"]}

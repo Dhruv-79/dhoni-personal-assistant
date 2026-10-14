@@ -17,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import threading
 import time
 
@@ -28,9 +29,12 @@ CACHE_DIR = r"D:\dhoni-data\tts\cache"
 QUEUE_DIR = r"D:\dhoni-data\tts\queue"
 CFG_PATH = r"D:\dhoni-data\config\tts.json"
 ORB_CFG_PATH = r"D:\dhoni-data\config\orb_window.json"
-VOICE = "af_heart"  # kokoro voice; piper uses the model itself as the voice
+RVC_WEIGHTS_DIR = r"D:\dhoni-data\tts\rvc\weights"
+RVC_REPO = r"D:\dhoni-data\tts\rvc\rvc"
+VOICE = "af_heart"
 DEFAULT_CFG = {"engine": "piper", "quiet_start": 0, "quiet_end": 7,
-               "idle_unload_s": 600, "enabled": True}
+               "idle_unload_s": 600, "enabled": True,
+               "rvc_index_rate": 0.75, "rvc_pitch": 0, "rvc_f0_method": "rmvpe"}
 
 _engine = None
 _engine_kind = None
@@ -38,6 +42,108 @@ _engine_lock = threading.Lock()
 _speak_lock = threading.Lock()
 _unload_timer = None
 _seq = itertools.count(1)
+_rvc = None
+
+
+class _RvcEngine:
+    """Voice conversion wrapper: Piper synth -> RVC conversion -> Dhoni voice."""
+
+    def __init__(self, weights_dir, repo_dir):
+        self.weights_dir = weights_dir
+        self.repo_dir = repo_dir
+        self.piper = None
+        self.vc = None
+        self.config = None
+        self._load()
+
+    def _load(self):
+        import glob as _glob
+        prev_cwd = os.getcwd()
+        pths = _glob.glob(os.path.join(self.weights_dir, "*.pth"))
+        prefer = [p for p in pths if "infer" in os.path.basename(p)]
+        if prefer:
+            pths = prefer
+        else:
+            pths = [p for p in pths if os.path.basename(p).startswith("G_")]
+        if not pths:
+            raise FileNotFoundError("no model .pth in " + self.weights_dir)
+        pths.sort(key=lambda p: os.path.getmtime(p))
+        self.pth = pths[-1]
+        idxs = _glob.glob(os.path.join(self.weights_dir, "*.index"))
+        idxs.sort(key=lambda p: 0 if os.path.basename(p).startswith("added_") else 1)
+        self.index = idxs[0] if idxs else ""
+        from piper import PiperVoice
+        self.piper = PiperVoice.load(PIPER_ONNX)
+        try:
+            next(iter(self.piper.synthesize("hi")))
+        except Exception:
+            pass
+        sys.path.insert(0, self.repo_dir)
+        os.chdir(self.repo_dir)
+        os.environ.setdefault("rmvpe_root", os.path.join(self.repo_dir, "assets", "rmvpe"))
+        os.environ.setdefault("weight_root", self.weights_dir)
+        import infer.audio as _ia
+
+        def _sf_load_audio(file, sr=16000, force_mono=True):
+            import soundfile as _sf
+            import numpy as _np
+            data, src_sr = _sf.read(file, dtype="float32")
+            if data.ndim > 1 and force_mono:
+                data = data.mean(axis=1)
+            if src_sr != sr:
+                import librosa
+                data = librosa.resample(data, orig_sr=src_sr, target_sr=sr)
+            return _np.ascontiguousarray(data, dtype=_np.float32)
+
+        _ia.load_audio = _sf_load_audio  # ffmpeg not on SYSTEM PATH
+        from configs.config import Config
+        _orig = sys.argv[:]
+        sys.argv = [sys.argv[0]]
+        try:
+            self.config = Config()
+        finally:
+            sys.argv = _orig
+        from infer.vc.modules import VC
+        self.vc = VC(self.config)
+        self.vc.get_vc(os.path.basename(self.pth))
+        os.chdir(prev_cwd)
+
+    def convert(self, samples, sr):
+        import numpy as np
+        import soundfile as _sf
+        import tempfile
+        prev_cwd = os.getcwd()
+        os.chdir(self.repo_dir)
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+            _sf.write(f.name, samples, sr, format="WAV", subtype="PCM_16")
+            tmp_in = f.name
+        tmp_out = tmp_in.replace(".wav", "_out.wav")
+        try:
+            cfg = load_cfg()
+            status, result = self.vc.vc_single(
+                0, tmp_in,
+                int(cfg.get("rvc_pitch", 0)),
+                cfg.get("rvc_f0_method", "rmvpe"),
+                self.index,
+                float(cfg.get("rvc_index_rate", 0.75)),
+                0, 0.0, 0.33,
+            )
+            if result and result[0] is not None and result[1] is not None:
+                out_sr, out_audio = result
+                import numpy as _np
+                out_audio = _np.asarray(out_audio)
+                if out_audio.dtype != _np.float32:  # pipeline returns int16
+                    out_audio = out_audio.astype(_np.float32) / 32768.0
+                return out_audio, out_sr, True
+            _log(f"rvc convert failed: {status}")
+            return samples, sr, False
+        finally:
+            os.chdir(prev_cwd)
+            for p in (tmp_in, tmp_out):
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
 
 
 def _log(msg):
@@ -77,13 +183,22 @@ def _want_kind(cfg=None):
 
 
 def _load_engine(kind):
+    global _rvc
+    if kind == "rvc":
+        from piper import PiperVoice
+        eng = PiperVoice.load(PIPER_ONNX)
+        try:
+            next(iter(eng.synthesize("hi")))
+        except Exception:
+            pass
+        _rvc = _RvcEngine(RVC_WEIGHTS_DIR, RVC_REPO)
+        _log(f"rvc engine loaded: {os.path.basename(_rvc.pth)}")
+        return eng
     if kind == "kokoro":
         from kokoro_onnx import Kokoro
         return Kokoro(KOKORO_ONNX, VOICES)
     from piper import PiperVoice
     eng = PiperVoice.load(PIPER_ONNX)
-    # first synthesize() warms espeak phonemization (~3s); do it now so the
-    # user's first reply doesn't pay it (warm() runs overlapped at wake)
     try:
         next(iter(eng.synthesize("hi")))
     except Exception:
@@ -118,11 +233,12 @@ def _reset_unload_timer():
 
 
 def _unload_engine():
-    global _engine, _engine_kind
+    global _engine, _engine_kind, _rvc
     with _engine_lock:
         if _engine is not None:
             _engine = None
             _engine_kind = None
+            _rvc = None
             gc.collect()
             _log("engine unloaded (idle)")
 
@@ -134,11 +250,11 @@ def split_sentences(text):
 
 def synth(text):
     """text -> wav path (cache hit if spoken before). PCM_16 so winsound can play it."""
-    global _engine, _engine_kind
+    global _engine, _engine_kind, _rvc
     import soundfile as sf
     cfg = load_cfg()
     kind = _want_kind(cfg)
-    voice_tag = VOICE if kind == "kokoro" else "lessac-medium"
+    voice_tag = VOICE if kind == "kokoro" else ("rvc" if kind == "rvc" else "lessac-medium")
     key = hashlib.sha1(f"{kind}|{voice_tag}|{text}".encode("utf-8")).hexdigest()
     path = os.path.join(CACHE_DIR, key + ".wav")
     if os.path.exists(path):
@@ -148,7 +264,8 @@ def synth(text):
         if _engine is None or _engine_kind != kind:
             _engine = _load_engine(kind)
             _engine_kind = kind
-        if kind == "kokoro":
+        base_kind = "piper" if kind == "rvc" else kind
+        if base_kind == "kokoro":
             samples, sr = _engine.create(text, voice=VOICE)
         else:
             chunks = list(_engine.synthesize(text))
@@ -158,7 +275,15 @@ def synth(text):
             import numpy as np
             samples = np.frombuffer(b"".join(c.audio_int16_bytes for c in chunks),
                                     dtype=np.int16)
+        converted = True
+        if kind == "rvc" and _rvc is not None:
+            import numpy as np
+            samples_f = samples.astype(np.float32) / 32768.0
+            samples_f, sr, converted = _rvc.convert(samples_f, sr)
+            samples = (samples_f * 32767).astype(np.int16)
         _reset_unload_timer()
+    if kind == "rvc" and not converted:
+        path = path.replace(".wav", ".fallback.wav")  # never cache piper audio as rvc
     tmp = path + ".tmp"
     sf.write(tmp, samples, sr, format="WAV", subtype="PCM_16")
     os.replace(tmp, path)
