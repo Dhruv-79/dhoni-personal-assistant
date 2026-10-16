@@ -1,11 +1,13 @@
 """Hotword listener in the USER session (DhoniListen task, pythonw, no console).
 
-Always-on wake phrase "DHONI, you there" via vosk streaming (free, local, model in
-D:\\dhoni-data\\stt\\vosk). On wake: acknowledges "Yes, sir." (unless you continued
-speaking the command in one breath), keeps recording until a 2s pause or 9s deadline,
-POSTs the audio to the gateway /listen (faster-whisper transcribes on CPU there),
-strips the wake phrase from the transcript, and routes the command to /chat so the
-reply is spoken. Orb states: listening -> thinking (gateway owns the rest).
+Always-on wake phrases via vosk streaming (free, local, model in
+D:\\dhoni-data\\stt\\vosk): "DHONI, you there" and "MAHI MAR RAHA H" (+ ASR
+manglings). On wake: the gateway speaks the ack "What needs to be done, boss?"
+(unless you continued speaking the command in one breath), keeps recording until
+a 2s pause or 9s deadline, POSTs the audio to the gateway /listen (faster-whisper
+transcribes on CPU there), strips the wake phrase from the transcript, and routes
+the command to /chat so the reply is spoken. Orb states: listening -> thinking
+(gateway owns the rest).
 """
 import io
 import json
@@ -22,13 +24,34 @@ STATE_PATH = r"D:\dhoni-data\logs\orb_state.json"
 LOG_PATH = r"D:\dhoni-data\logs\listen.log"
 LOCK_PATH = r"D:\dhoni-data\logs\listen.lock"
 VOSK_MODEL = r"D:\dhoni-data\stt\vosk\vosk-model-small-en-us-0.15"
+VOSK_MODEL_HI = r"D:\dhoni-data\stt\vosk\vosk-model-small-hi-0.22"
 
-# "DHONI, you there" and common ASR manglings (doni/donny/johnny/tony + you there,
-# plus whisper's habitual "don't need you there" rendering of the wake phrase)
+# Wake phrases (OR'd), matched against BOTH the EN and HI recognizer outputs:
+# "DHONI, you there" + ASR manglings (doni/donny/johnny/tony + you there, plus
+# whisper/vosk's "don't need ... there" renderings), and "MAHI MAR RAHA H"
+# (Dhoni's nickname; the Hindi model catches it, EN gets manglings).
 WAKE_RE = re.compile(
-    r"\b(dhon[iy]|donn?[iy]|doney|donny|dhonnie|johnn?y|tony|don'?t\s+need|dont\s+need)\b"
-    r"[^a-z0-9]{0,6}\b(are you there|you there|u there)\b", re.IGNORECASE)
-ACK_TEXT = "Yes, sir."
+    r"(?:"
+    r"\b(dhon[iy]|donn?[iy]|doney|donny|dhonnie|johnn?y|tony)\b"
+    r"[^a-z0-9]{0,6}\b(are you there|you there|u there)\b"
+    r"|"
+    r"\b(dhon[iy]|donn?[iy]|doney|donny)\b.{0,15}\bthere\b"
+    r"|"
+    r"\bhey\b[^a-z0-9]{0,6}\bdon'?t\s+need\b.{0,25}\bthere\b"
+    r"|"
+    r"\b(mah[iy]|mahendr[ao]|mahe|mar[iy]|morry)\b[^a-z0-9]{0,8}\b(mar|maar|mare|marre)\b"
+    r"(?:[^a-z0-9]{0,8}\brah\w*\b)?"
+    r"|"
+    r"\bmah[iy]\b"
+    r")", re.IGNORECASE)
+# Fusion signals for "MAHI MAR RAHA H": the small HI model often returns only
+# fragments (रहा/मार) and the EN model manglings (my/mahi). Both firing within
+# FUSION_WINDOW_S = wake.
+EN_MAHI_RE = re.compile(r"\b(my|mah[iy]|mari|may\s+he|mohe|morry|mahi)\b", re.IGNORECASE)
+HI_MAR_RE = re.compile(r"रहा|मार|मरा|मारे")
+HI_MAHI_RE = re.compile(r"मह[ीि]|माही|महेंद्र")
+FUSION_WINDOW_S = 4.0
+ACK_TEXT = "What needs to be done, boss?"
 STRIP_EXTRA = re.compile(r"\b(yes,?\s*sir|yes boss|okay dhoni)\b", re.IGNORECASE)
 
 WAKE_COOLDOWN_S = 3.0
@@ -40,7 +63,7 @@ SILENCE_RMS = 400
 SR = 16000
 BLOCK = 1600
 
-WAKE_ONLY_ACK = "yes, sir"  # spoken ack also stripped from the transcript
+WAKE_ONLY_ACK = "what needs to be done, boss"  # spoken ack also stripped from the transcript
 def _init_log():
     os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
 
@@ -175,7 +198,14 @@ def main():
 
     model = Model(VOSK_MODEL)
     rec_wake = KaldiRecognizer(model, SR)
-    print(f"[listen] listener started pid={os.getpid()} wake='DHONI, you there'")
+    rec_hi = None
+    try:
+        model_hi = Model(VOSK_MODEL_HI)
+        rec_hi = KaldiRecognizer(model_hi, SR)
+        print("[listen] hindi wake model loaded (mahi mar raha h)")
+    except Exception as e:
+        print(f"[listen] hindi wake model unavailable: {e} (EN wake only)")
+    print(f"[listen] listener started pid={os.getpid()} wake='DHONI, you there' | 'MAHI MAR RAHA H'")
 
     mic = {"data": [], "lock": threading.Lock(), "rec": None, "rec_t0": 0.0}
 
@@ -195,6 +225,8 @@ def main():
             time.sleep(30)
 
     last_wake = 0.0
+    last_en_mahi = 0.0
+    last_hi_mark = 0.0
     tick = 0
     talk_evt = threading.Event()
     threading.Thread(target=_hotkey_thread, args=(talk_evt,), daemon=True).start()
@@ -211,20 +243,17 @@ def main():
             if tick % 40 == 5:  # ~every 4s: prove the loop sees the mic
                 print(f"[listen] diag tick={tick} chunk={len(chunk)} rms={_rms(chunk):.0f}")
 
-            # --- sleeping: vosk streaming wake phrase (or the Ctrl+Alt+T switch) ---
-            heard = ""
-            if rec_wake.AcceptWaveform(chunk.tobytes()):
+            # --- sleeping: vosk streaming wake phrase (EN + HI models) or hotkey ---
+            probes = []
+            for rk in ((rec_wake, rec_hi) if rec_hi is not None else (rec_wake,)):
                 try:
-                    heard = json.loads(rec_wake.Result()).get("text", "")
+                    if rk.AcceptWaveform(chunk.tobytes()):
+                        probes.append(json.loads(rk.Result()).get("text", ""))
+                    else:
+                        probes.append(json.loads(rk.PartialResult()).get("partial", ""))
                 except Exception:
-                    heard = ""
-                partial = ""
-            else:
-                try:
-                    partial = json.loads(rec_wake.PartialResult()).get("partial", "")
-                except Exception:
-                    partial = ""
-            probe = heard or partial
+                    pass
+            probe = next((p for p in probes if p), "")
             rms_now = _rms(chunk)
             now = time.time()
             if probe and now - getattr(main, "_last_heard_log", 0) > 1.5:
@@ -235,8 +264,23 @@ def main():
                 print(f"[listen] LOUD chunk rms={rms_now:.0f} (speech reaching mic?)")
 
             kind, probe_text = None, ""
-            if probe and WAKE_RE.search(probe) and now - last_wake >= WAKE_COOLDOWN_S:
-                kind, probe_text = "wake", probe
+            if now - last_wake >= WAKE_COOLDOWN_S:
+                for p in probes:
+                    if not p:
+                        continue
+                    if WAKE_RE.search(p):
+                        kind, probe_text = "wake", p
+                        break
+                    if EN_MAHI_RE.search(p):
+                        last_en_mahi = now
+                    if HI_MAR_RE.search(p) or HI_MAHI_RE.search(p):
+                        last_hi_mark = now
+                if kind is None and \
+                        now - last_en_mahi <= FUSION_WINDOW_S and \
+                        now - last_hi_mark <= FUSION_WINDOW_S:
+                    kind = "wake"
+                    probe_text = f"fused mahi (en@{last_en_mahi:.0f} hi@{last_hi_mark:.0f})"
+                    print(f"[listen] {probe_text}")
             elif talk_evt.is_set():
                 talk_evt.clear()
                 if now - last_wake >= 1.0:
@@ -260,6 +304,8 @@ def main():
                 mic["rec"] = [chunk]
                 mic["rec_t0"] = now
             rec_wake.Reset()
+            if rec_hi is not None:
+                rec_hi.Reset()
 
             deadline = now + RECORD_DEADLINE_S
             acked = False
@@ -277,20 +323,18 @@ def main():
                 now_t = time.time()
                 dt = now_t - last_t
                 last_t = now_t
-                # feed wake-vosk with NEW samples only (exactly once each)
+                # feed wake-vosk (EN + HI) with NEW samples only (exactly once each)
                 if not acked and len(new):
-                    if rec_wake.AcceptWaveform(new.tobytes()):
+                    for rk in ((rec_wake, rec_hi) if rec_hi is not None else (rec_wake,)):
                         try:
-                            t = json.loads(rec_wake.Result()).get("text", "")
-                            if t:
-                                heard_text = t
-                        except Exception:
-                            pass
-                    else:
-                        try:
-                            p = json.loads(rec_wake.PartialResult()).get("partial", "")
-                            if p:
-                                heard_text = p
+                            if rk.AcceptWaveform(new.tobytes()):
+                                t = json.loads(rk.Result()).get("text", "")
+                                if t:
+                                    heard_text = t
+                            else:
+                                p = json.loads(rk.PartialResult()).get("partial", "")
+                                if p:
+                                    heard_text = p
                         except Exception:
                             pass
                 elapsed = now_t - mic["rec_t0"]
@@ -367,12 +411,23 @@ def main():
 
 
 def _ack():
+    """Ack through the gateway's warm TTS engine (instant); local fallback if down."""
+    try:
+        req = urllib.request.Request(
+            f"{GATEWAY}/speak",
+            data=json.dumps({"text": ACK_TEXT}).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            print(f"[listen] ack via gateway: {resp.read().decode('utf-8')[:120]}")
+        return
+    except Exception as e:
+        print(f"[listen] gateway ack failed ({e}); trying local tts")
     try:
         from brain import tts
         r = tts.speak(ACK_TEXT)
-        print(f"[listen] ack spoken: {r}")
-    except Exception as e:
-        print(f"[listen] ack failed: {e}")
+        print(f"[listen] ack spoken locally: {r}")
+    except Exception as e2:
+        print(f"[listen] ack failed: {e2}")
 
 
 HOTKEY_ID = 0xD10

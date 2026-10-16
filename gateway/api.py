@@ -210,6 +210,18 @@ def orb_state_set_endpoint(st: dict):
     return {"state": state}
 
 
+@app.post("/speak")
+def speak_endpoint(payload: dict):
+    """Queue spoken text through the gateway's warm TTS engine (wake acks, hooks)."""
+    from brain import tts
+    text = str((payload or {}).get("text") or "").strip()
+    if not text:
+        return {"queued": 0, "skipped": True, "reason": "empty"}
+    r = tts.speak(text)
+    print(f"[speak] {text[:60]!r} -> {r}")
+    return r
+
+
 @app.post("/orb/relaunch")
 def orb_relaunch_endpoint():
     """Dashboard calls this when the orb heartbeat goes stale; restarts the orb task."""

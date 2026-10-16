@@ -321,7 +321,8 @@ class OrbWindow(QWidget):
         elif st in ("alert", "capturing"):
             rate, amp = 2.4, 0.07
         else:
-            rate, amp = 1.0, 0.06
+            # idle = static crystal: no visible heartbeat until DHONI is working
+            return 1.0, 0.0, lvl
         phase = ((now - self.t0) * rate) % 1.0
         h = heartbeat(phase)
         scale = 1.0 + amp * h
