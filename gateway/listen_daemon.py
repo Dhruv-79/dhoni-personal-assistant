@@ -1,13 +1,13 @@
 """Hotword listener in the USER session (DhoniListen task, pythonw, no console).
 
-Always-on wake phrases via vosk streaming (free, local, model in
-D:\\dhoni-data\\stt\\vosk): "DHONI, you there" and "MAHI MAR RAHA H" (+ ASR
-manglings). On wake: the gateway speaks the ack "What needs to be done, boss?"
-(unless you continued speaking the command in one breath), keeps recording until
-a 2s pause or 9s deadline, POSTs the audio to the gateway /listen (faster-whisper
-transcribes on CPU there), strips the wake phrase from the transcript, and routes
-the command to /chat so the reply is spoken. Orb states: listening -> thinking
-(gateway owns the rest).
+Always-on wake word "MAHI" via vosk streaming (free, local, EN model in
+D:\\dhoni-data\\stt\\vosk plus a Hindi model for fusion matches). On wake: the
+gateway speaks the ack "Yes boss! Let's get to work." (unless you continued
+speaking the task in one breath), keeps recording until a 2s pause or 9s
+deadline, POSTs the audio to the gateway /listen (faster-whisper transcribes on
+CPU there), strips the wake word from the transcript, and routes the command to
+/chat so the reply is spoken. Orb states: listening -> thinking (gateway owns
+the rest). Ctrl+Alt+T remains the catchphrase-free talk path.
 """
 import io
 import json
@@ -26,32 +26,21 @@ LOCK_PATH = r"D:\dhoni-data\logs\listen.lock"
 VOSK_MODEL = r"D:\dhoni-data\stt\vosk\vosk-model-small-en-us-0.15"
 VOSK_MODEL_HI = r"D:\dhoni-data\stt\vosk\vosk-model-small-hi-0.22"
 
-# Wake phrases (OR'd), matched against BOTH the EN and HI recognizer outputs:
-# "DHONI, you there" + ASR manglings (doni/donny/johnny/tony + you there, plus
-# whisper/vosk's "don't need ... there" renderings), and "MAHI MAR RAHA H"
-# (Dhoni's nickname; the Hindi model catches it, EN gets manglings).
+# Single wake word: "MAHI" (Dhoni's nickname). Direct matches cover mah[iy] and
+# the EN mangling "my he"; fusion covers "MAHI MAR RAHA H"-style utterances
+# (EN my/mahi + HI fragment within FUSION_WINDOW_S) using the second (Hindi)
+# vosk model. Everything else stays asleep - Ctrl+Alt+T remains the catchphrase-free path.
 WAKE_RE = re.compile(
     r"(?:"
-    r"\b(dhon[iy]|donn?[iy]|doney|donny|dhonnie|johnn?y|tony)\b"
-    r"[^a-z0-9]{0,6}\b(are you there|you there|u there)\b"
+    r"\b(mah[iy]|mahendr[ao]|mahe)\b"
     r"|"
-    r"\b(dhon[iy]|donn?[iy]|doney|donny)\b.{0,15}\bthere\b"
-    r"|"
-    r"\bhey\b[^a-z0-9]{0,6}\bdon'?t\s+need\b.{0,25}\bthere\b"
-    r"|"
-    r"\b(mah[iy]|mahendr[ao]|mahe|mar[iy]|morry)\b[^a-z0-9]{0,8}\b(mar|maar|mare|marre)\b"
-    r"(?:[^a-z0-9]{0,8}\brah\w*\b)?"
-    r"|"
-    r"\b(mah[iy]|my\s+he)\b"
+    r"\bmy\s+he\b"
     r")", re.IGNORECASE)
-# Fusion signals for "MAHI MAR RAHA H": the small HI model often returns only
-# fragments (रहा/मार) and the EN model manglings (my/mahi). Both firing within
-# FUSION_WINDOW_S = wake.
 EN_MAHI_RE = re.compile(r"\b(my|mah[iy]|mari|may\s+he|mohe|morry|mahi)\b", re.IGNORECASE)
 HI_MAR_RE = re.compile(r"रह|मार|मरा|मारे|मरे")
 HI_MAHI_RE = re.compile(r"मह[ीि]|माही|महेंद्र")
 FUSION_WINDOW_S = 6.0
-ACK_TEXT = "What needs to be done, boss?"
+ACK_TEXT = "Yes boss! Let's get to work."
 STRIP_EXTRA = re.compile(r"\b(yes,?\s*sir|yes boss|okay dhoni)\b", re.IGNORECASE)
 
 WAKE_COOLDOWN_S = 3.0
@@ -63,7 +52,7 @@ SILENCE_RMS = 400
 SR = 16000
 BLOCK = 1600
 
-WAKE_ONLY_ACK = "what needs to be done, boss"  # spoken ack also stripped from the transcript
+WAKE_ONLY_ACK = r"yes,?\s*boss[^a-z0-9]{0,3}let'?s\s+get\s+to\s+work"  # spoken ack also stripped from the transcript
 def _init_log():
     os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
 
@@ -205,7 +194,7 @@ def main():
         print("[listen] hindi wake model loaded (mahi mar raha h)")
     except Exception as e:
         print(f"[listen] hindi wake model unavailable: {e} (EN wake only)")
-    print(f"[listen] listener started pid={os.getpid()} wake='DHONI, you there' | 'MAHI MAR RAHA H'")
+    print(f"[listen] listener started pid={os.getpid()} wake='MAHI'")
 
     mic = {"data": [], "lock": threading.Lock(), "rec": None, "rec_t0": 0.0}
 
@@ -342,7 +331,7 @@ def main():
                 quiet_t = (quiet_t + dt) if is_quiet else 0.0
                 command_said = bool(strip_wake(heard_text))
 
-                # first natural pause: wake-only -> say "Yes, sir." and keep listening
+                # first natural pause: wake-only -> say "Yes boss! Let's get to work." and keep listening
                 if kind == "wake" and not acked and not command_said and \
                         elapsed >= SILENCE_ACK_S and quiet_t >= SILENCE_ACK_S:
                     print("[listen] wake-only pause -> ack")

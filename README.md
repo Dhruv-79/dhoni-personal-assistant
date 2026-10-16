@@ -2,7 +2,7 @@
 
 DHONI (**D**ynamic **H**uman-**O**riented **N**eural **I**ntelligence) is a private, 100% local, zero-cost personal assistant running on **EMPEROR-79** (Windows 11, i5-8365U, 8 GB RAM). No cloud APIs, no subscriptions, no telemetry â€” powered entirely by local Ollama (`qwen2.5:1.5b`) and SQLite.
 
-> Status: **Fix 1 (LIVE) + Fix 2 (grounding) + visual polish + orb Aâ€“B + voice OUT (TTS) + voice IN (whisper STT, "DHONI, you there" wake + Ctrl+Alt+T talk switch, mic button, reply-speed pass + muscular AI-trained voice (RVC clone, ONNX-fast, auto mode with Piper fallback) + boot-ready (gateway pre-warms voice at startup and speaks "Ready boss, lets get going") + orb idle-static + MAHI/Mahi wake + "What needs to be done, boss?" ack complete.** Next: Fix 3 (skills/actions), Fix 5 (HUD/SSE). Free-tier/local-only always â€” cloud needs Dhruv's explicit go-ahead.
+> Status: **Fix 1 (LIVE) + Fix 2 (grounding) + visual polish + orb Aâ€“B + voice OUT (TTS) + voice IN (whisper STT, "DHONI, you there" wake + Ctrl+Alt+T talk switch, mic button, reply-speed pass + muscular AI-trained voice (RVC clone, ONNX-fast, auto mode with Piper fallback) + boot-ready (gateway pre-warms voice at startup and speaks "Ready boss, lets get going") + orb idle-static + single wake word MAHI + "Yes boss! Let's get to work." ack complete.** Next: Fix 3 (skills/actions), Fix 5 (HUD/SSE). Free-tier/local-only always â€” cloud needs Dhruv's explicit go-ahead.
 
 ---
 
@@ -33,7 +33,7 @@ powershell -ExecutionPolicy Bypass -File D:\DHONI\setup.ps1 uninstall
 
 | Way | How it works |
 |---|---|
-| **Wake phrase** | Say **"DHONI, you there"** or **"MAHI MAR RAHA H"** (or just **"Mahi"**) â†’ orb comes alive + **"What needs to be done, boss?"** â†’ speak your command (e.g. "what time is it"). Hindi wake runs a second vosk model + fusion matching (EN "my/mahi" + HI "रहा/मार" within 4s) because English-only ASR mangles both phrases |
+| **Wake word** | Say **"MAHI"** â†’ orb comes alive + **"Yes boss! Let's get to work!"** â†’ speak your task (e.g. "what time is it"). Single wake word by design; matched on a Hindi + English vosk pair with fusion fallback (EN "my/mahi" + HI fragment within 6s) because English-only ASR mangles the word |
 | **Hotkey** | Press **Ctrl+Alt+T** anywhere â†’ speak immediately, no catchphrase |
 | **MIC button** | Dashboard â†’ MIC â†’ speak â†’ STOP (push-to-talk; auto-sends, reply is spoken) |
 | **Orb click** | Click the orb â†’ opens the chat |
@@ -63,7 +63,7 @@ Browser dashboard â†’ FastAPI gateway (:8000) â†’ RAG engine
 | `DhoniWatchdog` | At startup (5-min loop) | SYSTEM | Checks gateway/Ollama/vault/orb; auto-restarts failures; writes heartbeat |
 | `DhoniOrb` | At logon | You | PySide6 orb widget (always-on-top; **static when idle**, visible heartbeat while listening/thinking/speaking/alert/capturing) |
 | `DhoniSpeak` | At logon | You | Plays spoken replies in the user session (winsound; quiet/mute gates) |
-| `DhoniListen` | At logon | You | Wake phrases **"DHONI, you there"** / **"MAHI MAR RAHA H"** / **"Mahi"** (EN + HI vosk models, fusion match) + **Ctrl+Alt+T** hotkey â†’ transcribe â†’ chat â†’ speak; acks via gateway `POST /speak` |
+| `DhoniListen` | At logon | You | Wake word **"MAHI"** (EN + HI vosk models, fusion match) â†’ ack **"Yes boss! Let's get to work."** â†’ task; plus **Ctrl+Alt+T** hotkey â†’ transcribe â†’ chat â†’ speak; acks via gateway `POST /speak` |
 | `DhoniDashboard` | On demand (orb click / voice / `dhoni.ps1 open`) | You | Opens dashboard full-screen in Chrome app mode (no logon auto-open since 2026-10-05) |
 
 Logs: `D:\dhoni-data\logs\` â€” `gateway.log`, `watchdog.log`, `heartbeat.log`, `listen.log`, `speak.log`.
@@ -130,7 +130,7 @@ powershell -ExecutionPolicy Bypass -File D:\DHONI\setup.ps1 install   # (run as 
 6. âœ… **Voice IN (2026-10-05, PR #12)**: **faster-whisper** (`brain/stt.py`, model in `D:\dhoni-data\stt\models`; default later switched to **base.en** for speed â€” see item 8) + `POST /listen` (browser mic `audio/webm` or hotword daemon `audio/wav`) + dashboard **MIC** push-to-talk (dictate â†’ auto-send, spoken reply) + **`DhoniListen` hotword daemon**: vosk streaming wake phrase **"DHONI, you there"** (model in `D:\dhoni-data\stt\vosk`) â†’ "Yes, sir." ack â†’ conversation window (2s pause / 9s deadline) â†’ whisper transcribes â†’ wake stripped â†’ `/chat` â†’ spoken reply. Boot = orb only (no dashboard at logon). *E2E proven live: wake `'tony you there'` â†’ chat â†’ 3.61s spoken answer played.*
 7. âœ… **Talk switch + reply speed (2026-10-06, PRs #13â€“#14)**: **Ctrl+Alt+T** global hotkey starts a conversation without the wake phrase (Windows `RegisterHotKey`, no deps; `X-Source: manual` voice intents). **Voice reply latency 18â€“20 s â†’ ~5â€“7 s** (`X-Source: voice`): faster-whisper **base.en** (2.6Ã— faster, same accuracy on 3/3 bench clips), streaming LLM â†’ per-sentence speech queue (sentence 1 speaks while the rest generates), `keep_alive 4h` + boot preload of LLM (both prompt prefixes) + whisper, Ollama/llama-server **AboveNormal** priority, voice-mode system brevity rule (â‰¤15 words), voice history cut to last 2 turns. *Also fixed: conversation-loop double audio-append (9 s window â†’ 18 s clip).*
 8. âœ… **Muscular voice + boot-ready (2026-10-14, PRs #15â€“#19)**: **muscular AI-trained voice** (RVC v2 clone trained free on Kaggle T4, tooling in `rvc/`, model in `D:\dhoni-data\tts\rvc\weights\`) as the default speaking voice via ONNX Runtime (~7 s/sentence on CPU; export + required RVC patches in `rvc/README.md`); `engine: "auto"` picks it automatically with Piper fallback (load or convert failure never yields silence); **boot-ready sequence** â€” gateway (SYSTEM, boot trigger) pre-warms the voice at startup and speaks **"Ready boss, lets get going"** when live (`ready_on_start`/`ready_phrase` in `config/tts.json`); engine stays resident (idle-unload 24 h); hard rule â€” DHONI never uses the user's name ("boss" or neutral). Voice verdict: **final**.
-9. â… **Orb idle + MAHI wake (2026-10-16, PR #20)**: orb **static when idle** (visible heartbeat only while listening/thinking/speaking â€” user spec); wake phrases **"MAHI MAR RAHA H"** / bare **"Mahi"** added beside "DHONI, you there": second **Hindi vosk model** (`vosk-model-small-hi-0.22`) + fusion matching (EN "my/mahi" + HI "रहा/मार" within 4 s) because English-only ASR mangles both phrases; broadened EN mangling patterns ("hey don't need â€¦ there", "dhoni â€¦ there"); ack changed to **"What needs to be done, boss?"** spoken via new gateway **`POST /speak`** (warm engine, instant â€” no TTS reload in the listener process). *Live-proven: fusion wake -> ack -> command -> spoken answer.*
+9. â… **Orb idle + MAHI wake (2026-10-16, PRs #20â€“#22)**: orb **static when idle** (visible heartbeat only while listening/thinking/speaking â€” user spec); single wake word **"MAHI"** (user spec; all other phrases retired): **Hindi vosk model** (`vosk-model-small-hi-0.22`) + English model with fusion matching (EN "my/mahi" + HI fragment within 6 s) + direct manglings ("mahi", "my he"); ack **"Yes boss! Let's get to work."** spoken via gateway **`POST /speak`** (warm engine). *Live-proven by user: wake -> ack -> task -> spoken answer.*
 10. â¬œ **Fix 3 â€” Act**: intent router, skills (reminders/memory/files/apps/system/munder), 3-tier safety, Approve/Deny, STOP, `actions.jsonl`
 11. â¬œ **Fix 5 â€” Feel alive**: SSE streaming, JARVIS HUD (orb/panels/HUD-Chat-Lite), proactive reminders + ntfy
 12. â¬œ Later: phone app, mail/WhatsApp, laptop control, college portal, Money Print Turbo, hardening
@@ -145,7 +145,7 @@ powershell -ExecutionPolicy Bypass -File D:\DHONI\setup.ps1 install   # (run as 
 
 Updated 2026-10-16 (repo at `main` @ PR #20). Voice, boot, orb + MAHI wake are **done**; open items:
 
-1. ~~**Orb redesign**~~ **DONE 2026-10-16 (PR #20)**: static-when-idle orb + "MAHI MAR RAHA H"/"Mahi" wake + "What needs to be done, boss?" ack.
+1. ~~**Orb redesign**~~ **DONE 2026-10-16 (PRs #20â€“#22)**: static-when-idle orb + single wake word **"MAHI"** (all other phrases retired) + "Yes boss! Let's get to work." ack. **Next up (user): task-assignment flow** â€” user speaks tasks after the ack, DHONI executes them.
 2. **Browser + system actions**: give DHONI rights to open a Google tab and other system actions â€” agree the allowed scope with the user first (security), then wire intents/skills.
 3. **Noting part**: store important things DHONI hears + remind later (persistent notes store + scheduled reminders; voice-triggered; will integrate with Gmail per user flow). Identity already claims notes/reminders â€” this makes it true.
 4. **Fix 3 â€” Act** (intent router + skills + 3-tier safety + Approve/Deny + `actions.jsonl`) per roadmap â€” the big remaining piece.
