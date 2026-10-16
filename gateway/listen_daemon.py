@@ -42,15 +42,15 @@ WAKE_RE = re.compile(
     r"\b(mah[iy]|mahendr[ao]|mahe|mar[iy]|morry)\b[^a-z0-9]{0,8}\b(mar|maar|mare|marre)\b"
     r"(?:[^a-z0-9]{0,8}\brah\w*\b)?"
     r"|"
-    r"\bmah[iy]\b"
+    r"\b(mah[iy]|my\s+he)\b"
     r")", re.IGNORECASE)
 # Fusion signals for "MAHI MAR RAHA H": the small HI model often returns only
 # fragments (रहा/मार) and the EN model manglings (my/mahi). Both firing within
 # FUSION_WINDOW_S = wake.
 EN_MAHI_RE = re.compile(r"\b(my|mah[iy]|mari|may\s+he|mohe|morry|mahi)\b", re.IGNORECASE)
-HI_MAR_RE = re.compile(r"रहा|मार|मरा|मारे")
+HI_MAR_RE = re.compile(r"रह|मार|मरा|मारे|मरे")
 HI_MAHI_RE = re.compile(r"मह[ीि]|माही|महेंद्र")
-FUSION_WINDOW_S = 4.0
+FUSION_WINDOW_S = 6.0
 ACK_TEXT = "What needs to be done, boss?"
 STRIP_EXTRA = re.compile(r"\b(yes,?\s*sir|yes boss|okay dhoni)\b", re.IGNORECASE)
 
