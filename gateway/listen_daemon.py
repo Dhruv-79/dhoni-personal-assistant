@@ -52,7 +52,7 @@ SILENCE_RMS = 400
 SR = 16000
 BLOCK = 1600
 
-WAKE_ONLY_ACK = r"yes,?\s*boss[^a-z0-9]{0,3}let'?s\s+get\s+to\s+work"  # spoken ack also stripped from the transcript
+WAKE_ONLY_ACK = r"yes,?\s*boss[^a-z0-9]{0,6}let'?s\s+get\s+to\s+work"  # spoken ack also stripped from the transcript
 def _init_log():
     os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
 
@@ -150,8 +150,10 @@ def strip_wake(text):
     out = WAKE_RE.sub(" ", t)
     if out != t:  # wake phrase present -> also drop fillers/ack around it
         out = STRIP_EXTRA.sub(" ", out)
-        out = re.sub(WAKE_ONLY_ACK, " ", out, flags=re.IGNORECASE)
         out = re.sub(r"^\s*(hey|hi|hello|ok|okay|yo)[,\s]+", "", out, flags=re.IGNORECASE)
+    # ack echo is stripped ALWAYS: DHONI's own playback lands in the mic
+    # transcript ("yes boss lets get to work") and must never reach /chat
+    out = re.sub(WAKE_ONLY_ACK, " ", out, flags=re.IGNORECASE)
     return re.sub(r"\s{2,}", " ", out).strip(" ,.?!")
 
 
@@ -219,14 +221,35 @@ def main():
     tick = 0
     talk_evt = threading.Event()
     threading.Thread(target=_hotkey_thread, args=(talk_evt,), daemon=True).start()
+    last_data_t = time.time()
     try:
         while True:
             time.sleep(0.1)
+            # --- mic stream watchdog: sounddevice can die silently (device glitch,
+            # exclusive-mode grab by another app); without fresh chunks BOTH the
+            # wake word and the Ctrl+Alt+T hotkey go deaf. Reopen automatically. ---
+            if time.time() - last_data_t > 5.0:
+                print("[listen] mic silent for 5s - reopening stream")
+                try:
+                    stream.stop()
+                    stream.close()
+                except Exception:
+                    pass
+                stream = None
+                while stream is None:
+                    try:
+                        stream = _open_mic(sd, on_audio)
+                    except Exception as e:
+                        print(f"[listen] mic reopen failed: {e} - retrying in 5s")
+                        time.sleep(5)
+                last_data_t = time.time()
+                continue
             with mic["lock"]:
                 if not mic["data"]:
                     continue
                 chunk = np.concatenate(mic["data"])
                 mic["data"].clear()
+            last_data_t = time.time()
 
             tick += 1
             if tick % 40 == 5:  # ~every 4s: prove the loop sees the mic
@@ -297,7 +320,11 @@ def main():
                 rec_hi.Reset()
 
             deadline = now + RECORD_DEADLINE_S
-            acked = False
+            # ack fires IMMEDIATELY on wake (user spec: MAHI -> always hear
+            # "Yes boss! Let's get to work.") - it no longer waits for a pause,
+            # which could be skipped when a partial result looked like a command
+            acked = True
+            threading.Thread(target=_ack, daemon=True).start()
             heard_text = probe
             quiet_t = 0.0
             last_t = time.time()
@@ -313,7 +340,7 @@ def main():
                 dt = now_t - last_t
                 last_t = now_t
                 # feed wake-vosk (EN + HI) with NEW samples only (exactly once each)
-                if not acked and len(new):
+                if len(new):
                     for rk in ((rec_wake, rec_hi) if rec_hi is not None else (rec_wake,)):
                         try:
                             if rk.AcceptWaveform(new.tobytes()):
