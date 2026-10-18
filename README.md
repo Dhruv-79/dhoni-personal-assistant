@@ -2,7 +2,7 @@
 
 DHONI (**D**ynamic **H**uman-**O**riented **N**eural **I**ntelligence) is a private, 100% local, zero-cost personal assistant running on **EMPEROR-79** (Windows 11, i5-8365U, 8 GB RAM). No cloud APIs, no subscriptions, no telemetry â€” powered entirely by local Ollama (`qwen2.5:1.5b`) and SQLite.
 
-> Status: **Fix 1 (LIVE) + Fix 2 (grounding) + visual polish + orb Aâ€“B + voice OUT (TTS) + voice IN (whisper STT, "DHONI, you there" wake + Ctrl+Alt+T talk switch, mic button, reply-speed pass + muscular AI-trained voice (RVC clone, ONNX-fast, auto mode with Piper fallback) + boot-ready (gateway pre-warms voice at startup and speaks "Ready boss, lets get going") + orb idle-static + single wake word MAHI + immediate "Yes boss! Let's get to work." ack + mic stream watchdog complete.** Next: daily mail check (Part B), Fix 5 (HUD/SSE). Free-tier/local-only always â€” cloud needs Dhruv's explicit go-ahead.
+> Status: **Fix 1 (LIVE) + Fix 2 (grounding) + visual polish + orb Aâ€“B + voice OUT (TTS) + voice IN (whisper STT, "DHONI, you there" wake + Ctrl+Alt+T talk switch, mic button, reply-speed pass + muscular AI-trained voice (RVC clone, ONNX-fast, auto mode with Piper fallback) + boot-ready (gateway pre-warms voice at startup and speaks "Ready boss, lets get going") + orb idle-static + single wake word MAHI + immediate "Yes boss! Let's get to work." ack + mic stream watchdog complete.** Next: Part B1+B2 daily mail (on-demand IMAP check + vault; 9:30 AM digest + sticky notes), Fix 5 (HUD/SSE). Free-tier/local-only always â€” cloud needs Dhruv's explicit go-ahead.
 
 ---
 
@@ -148,7 +148,9 @@ Updated 2026-10-16 (repo at `main` @ PR #23). Voice, boot, orb + MAHI wake are *
 1. ~~**Orb redesign**~~ **DONE 2026-10-16 (PRs #20â€“#22)**: static-when-idle orb + single wake word **"MAHI"** (all other phrases retired) + "Yes boss! Let's get to work." ack. **Next up (user): task-assignment flow** â€” user speaks tasks after the ack, DHONI executes them.
 2. **Browser + system actions**: give DHONI rights to open a Google tab and other system actions â€” agree the allowed scope with the user first (security), then wire intents/skills.
 3. **Noting part**: store important things DHONI hears + remind later (persistent notes store + scheduled reminders; voice-triggered; will integrate with Gmail per user flow). Identity already claims notes/reminders â€” this makes it true.
-4. **Part B: daily mail** (vault + IMAP both Gmail accounts, 9:30 AM digest, separate Personal/Professional sticky notes, spam filter) — A1+A2 (router + browser/app + file ops + ask-tier) shipped 2026-10-18. Then (9:30 AM digest, sticky notes, IMAP).
+4. **Part B: daily mail** (next after A1+A2, both shipped 2026-10-18):
+   - **B1 — on-demand mail**: init encrypted vault (Gmail app passwords for both accounts), IMAP pull + spam/promo filter, "read my mail" voice check, local LLM briefing.
+   - **B2 — daily 9:30 AM digest**: morning summary + local briefing, important mails marked into the plan, separate **Personal / Professional** sticky notes on desktop, hourly trickle of new mail into notes, boot catch-up if the PC was off overnight.
 5. **Verify live voice-open**: say "DHONI, you there" â€¦ "open the chat" â†’ dashboard must open (intent path API-tested only).
 6. **Mic tuning if needed**: wake sensitivity (`WAKE_RE` in `listen_daemon.py`), silence thresholds, mic device order (currently 9 â†’ 1 â†’ default); pause background audio before wake tests (TV drowns the mic).
 7. **Part D stays parked** until the exact phrase "enable cloud assist".
