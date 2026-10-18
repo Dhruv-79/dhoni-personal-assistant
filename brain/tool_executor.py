@@ -3,12 +3,20 @@ import os
 import re
 import subprocess
 import shutil
+import time
 
-# ---- system actions (Fix 3 / A1): allowlists, no shell strings, no injection ----
+# ---- system actions (Fix 3 / A1-A2): allowlists, no shell strings, no injection ----
 _BROWSER_CFG = r"D:\dhoni-data\config\browser.json"
 _DEFAULT_CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
-# Desktop is the A1 file root; A2 widens to Documents etc. via the same guard
-_FILE_ROOTS = {"desktop": os.path.join(os.path.expanduser("~"), "Desktop")}
+# A2: file ops allowed under Desktop/Documents/Downloads only (same guard as A1)
+def _default_file_roots():
+    home = os.path.expanduser("~")
+    return {"desktop": os.path.join(home, "Desktop"),
+            "documents": os.path.join(home, "Documents"),
+            "downloads": os.path.join(home, "Downloads")}
+
+_FILE_ROOTS = _default_file_roots()
+_TRASH_DIR = r"D:\dhoni-data\trash"
 _BAD_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]|^\.+$')
 
 
@@ -97,9 +105,124 @@ def _do_create_folder(args):
     return {"ok": True, "detail": f"created {path}", "spoken": f"Done boss, folder {name} created on your desktop."}
 
 
-def execute_action(action, args):
-    """Validated system action -> {ok, detail, spoken}. Never raises."""
+# ---- A2 file ops: resolve names under allowlisted roots; never raise, never shell ----
+def _under_root(path, root):
+    try:
+        return os.path.commonpath([os.path.abspath(path),
+                                   os.path.abspath(root)]) == os.path.abspath(root)
+    except ValueError:
+        return False
+
+
+def _resolve_src(name, roots):
+    """User-spoken name -> absolute path under an allowed root, or None.
+
+    Accepts a bare name (searched case-insensitively, top-level, per root in
+    priority order) or a path that must already sit inside an allowed root.
+    Refuses the roots themselves (cannot move the Desktop into Documents).
+    """
+    name = (name or "").strip().strip('"').strip("'")
+    if not name:
+        return None
+    root_paths = [p for p in roots.values() if p]
+    if os.path.isabs(name) or os.sep in name or "/" in name:
+        cand = os.path.abspath(name.replace("/", os.sep))
+        for rp in root_paths:
+            if _under_root(cand, rp) and os.path.abspath(cand) != os.path.abspath(rp) \
+                    and os.path.exists(cand):
+                return cand
+        return None
+    for rp in root_paths:
+        try:
+            entries = os.listdir(rp)
+        except OSError:
+            continue
+        low = name.lower()
+        for entry in entries:
+            if entry.lower() == low:
+                path = os.path.join(rp, entry)
+                if os.path.abspath(path) != os.path.abspath(rp):
+                    return path
+    return None
+
+
+def _resolve_dest(dest, roots):
+    """Destination keyword -> allowed root path (desktop/documents/downloads)."""
+    return roots.get((dest or "").lower().strip())
+
+
+def _do_delete(args, roots):
+    path = _resolve_src(args.get("name"), roots)
+    if not path:
+        return {"ok": False, "detail": f"not found under allowed folders: {args.get('name')!r}",
+                "spoken": f"I could not find {args.get('name', 'that')} in your folders, boss."}
+    try:
+        os.makedirs(_TRASH_DIR, exist_ok=True)
+        base = os.path.basename(path.rstrip("\\/"))
+        dest = os.path.join(_TRASH_DIR, f"{int(time.time())}_{base}")
+        shutil.move(path, dest)
+        return {"ok": True, "detail": f"trashed {path} -> {dest}",
+                "spoken": f"Done boss, {base} moved to the DHONI trash."}
+    except Exception as e:
+        return {"ok": False, "detail": str(e)[:200],
+                "spoken": f"I could not delete that, boss. {str(e)[:80]}"}
+
+
+def _do_rename(args, roots):
+    path = _resolve_src(args.get("name"), roots)
+    new_name = str(args.get("new_name") or "").strip()
+    if not path:
+        return {"ok": False, "detail": f"not found: {args.get('name')!r}",
+                "spoken": f"I could not find {args.get('name', 'that')} in your folders, boss."}
+    if not new_name or _BAD_NAME.search(new_name) or len(new_name) > 64:
+        return {"ok": False, "detail": f"bad name: {new_name!r}",
+                "spoken": "That new name is not valid, boss."}
+    dest = os.path.join(os.path.dirname(path), new_name)
+    if os.path.exists(dest):
+        return {"ok": False, "detail": f"already exists: {dest}",
+                "spoken": f"{new_name} already exists, boss."}
+    os.rename(path, dest)
+    return {"ok": True, "detail": f"renamed {path} -> {dest}",
+            "spoken": f"Done boss, renamed to {new_name}."}
+
+
+def _do_move_copy(args, roots, copy):
+    path = _resolve_src(args.get("name"), roots)
+    dest_root = _resolve_dest(args.get("dest"), roots)
+    verb = "copied" if copy else "moved"
+    if not path:
+        return {"ok": False, "detail": f"not found: {args.get('name')!r}",
+                "spoken": f"I could not find {args.get('name', 'that')} in your folders, boss."}
+    if not dest_root or not os.path.isdir(dest_root):
+        return {"ok": False, "detail": f"dest not allowed: {args.get('dest')!r}",
+                "spoken": "I can only use desktop, documents, or downloads, boss."}
+    base = os.path.basename(path.rstrip("\\/"))
+    dest = os.path.join(dest_root, base)
+    if os.path.abspath(dest) == os.path.abspath(path):
+        return {"ok": False, "detail": "source and destination are the same",
+                "spoken": f"That file is already in {args.get('dest')}, boss."}
+    if os.path.exists(dest):
+        return {"ok": False, "detail": f"would overwrite: {dest}",
+                "spoken": f"{base} already exists in {args.get('dest')}, boss. I will not overwrite it."}
+    if copy:
+        if os.path.isdir(path):
+            shutil.copytree(path, dest)
+        else:
+            shutil.copy2(path, dest)
+    else:
+        shutil.move(path, dest)
+    return {"ok": True, "detail": f"{verb} {path} -> {dest}",
+            "spoken": f"Done boss, {base} {verb} to {args.get('dest')}."}
+
+
+def execute_action(action, args, roots=None):
+    """Validated system action -> {ok, detail, spoken}. Never raises.
+
+    roots: optional {keyword: path} override for tests; production uses
+    the user's Desktop/Documents/Downloads.
+    """
     args = args or {}
+    roots = roots or _FILE_ROOTS
     try:
         if action == "browser.open":
             return _do_browser_open(args)
@@ -107,6 +230,14 @@ def execute_action(action, args):
             return _do_app_open(args)
         if action == "files.create_folder":
             return _do_create_folder(args)
+        if action == "files.delete":
+            return _do_delete(args, roots)
+        if action == "files.rename":
+            return _do_rename(args, roots)
+        if action == "files.move":
+            return _do_move_copy(args, roots, copy=False)
+        if action == "files.copy":
+            return _do_move_copy(args, roots, copy=True)
         return {"ok": False, "detail": f"unknown action: {action}",
                 "spoken": "I do not know how to do that yet, boss."}
     except Exception as e:

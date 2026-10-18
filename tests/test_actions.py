@@ -1,9 +1,10 @@
 import json
 import os
 import shutil
+import tempfile
 import unittest
 
-from brain.actions import route_intent, validate
+from brain.actions import route_intent, validate, requires_confirmation, confirm_prompt
 from brain.tool_executor import execute_action, _FILE_ROOTS
 
 
@@ -92,6 +93,113 @@ class TestActionExecutor(unittest.TestCase):
 
     def test_browser_rejects_non_https(self):
         r = execute_action("browser.open", {"site": "google", "url": "http://google.com"})
+        self.assertFalse(r["ok"])
+
+
+class TestA2Router(unittest.TestCase):
+    def test_delete_simple(self):
+        hit = route_intent("delete report.pdf", use_llm=False)
+        self.assertEqual(hit["action"], "files.delete")
+        self.assertEqual(hit["args"]["name"], "report.pdf")
+
+    def test_delete_with_root(self):
+        hit = route_intent("delete the file report from documents", use_llm=False)
+        self.assertEqual(hit["args"]["name"], "report")
+        self.assertEqual(hit["args"]["root"], "documents")
+
+    def test_delete_multiword_name(self):
+        hit = route_intent("delete DHONI Test A1", use_llm=False)
+        self.assertEqual(hit["args"]["name"], "DHONI Test A1")
+
+    def test_delete_needs_confirmation(self):
+        hit = route_intent("delete report.pdf", use_llm=False)
+        self.assertTrue(requires_confirmation(hit))
+        self.assertIn("report.pdf", confirm_prompt(hit))
+
+    def test_rename(self):
+        hit = route_intent("rename report.pdf to final.pdf", use_llm=False)
+        self.assertEqual(hit["action"], "files.rename")
+        self.assertEqual(hit["args"]["name"], "report.pdf")
+        self.assertEqual(hit["args"]["new_name"], "final.pdf")
+        self.assertFalse(requires_confirmation(hit))
+
+    def test_move(self):
+        hit = route_intent("move report to documents", use_llm=False)
+        self.assertEqual(hit["action"], "files.move")
+        self.assertEqual(hit["args"]["name"], "report")
+        self.assertEqual(hit["args"]["dest"], "documents")
+
+    def test_copy(self):
+        hit = route_intent("copy report to downloads", use_llm=False)
+        self.assertEqual(hit["action"], "files.copy")
+        self.assertEqual(hit["args"]["dest"], "downloads")
+
+    def test_rename_beats_move(self):
+        # both phrased "X to Y" - rename must win
+        hit = route_intent("rename old name to new name", use_llm=False)
+        self.assertEqual(hit["action"], "files.rename")
+
+    def test_validate_rejects_bad_dest(self):
+        hit = validate({"action": "files.move", "args": {"name": "x", "dest": "system32"}})
+        self.assertIsNone(hit)
+
+
+class TestA2Executor(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.mkdtemp(prefix="dhoni_a2_")
+        self.roots = {k: os.path.join(self.td, k.capitalize())
+                      for k in ("desktop", "documents", "downloads")}
+        for p in self.roots.values():
+            os.makedirs(p)
+        self.file = os.path.join(self.roots["desktop"], "report.pdf")
+        with open(self.file, "w") as f:
+            f.write("x")
+
+    def tearDown(self):
+        shutil.rmtree(self.td, ignore_errors=True)
+
+    def test_delete_to_trash(self):
+        r = execute_action("files.delete", {"name": "report.pdf", "root": "desktop"},
+                           roots=self.roots)
+        self.assertTrue(r["ok"])
+        self.assertFalse(os.path.exists(self.file))
+        self.assertIn("trash", r["detail"])
+
+    def test_rename(self):
+        r = execute_action("files.rename", {"name": "report.pdf", "new_name": "final.pdf"},
+                           roots=self.roots)
+        self.assertTrue(r["ok"])
+        self.assertTrue(os.path.exists(os.path.join(self.roots["desktop"], "final.pdf")))
+
+    def test_move(self):
+        r = execute_action("files.move", {"name": "report.pdf", "dest": "documents"},
+                           roots=self.roots)
+        self.assertTrue(r["ok"])
+        self.assertTrue(os.path.exists(os.path.join(self.roots["documents"], "report.pdf")))
+
+    def test_copy_leaves_source(self):
+        r = execute_action("files.copy", {"name": "report.pdf", "dest": "downloads"},
+                           roots=self.roots)
+        self.assertTrue(r["ok"])
+        self.assertTrue(os.path.exists(self.file))
+        self.assertTrue(os.path.exists(os.path.join(self.roots["downloads"], "report.pdf")))
+
+    def test_no_overwrite(self):
+        os.makedirs(os.path.join(self.roots["documents"], "report.pdf"))
+        r = execute_action("files.move", {"name": "report.pdf", "dest": "documents"},
+                           roots=self.roots)
+        self.assertFalse(r["ok"])
+        self.assertTrue(os.path.exists(self.file))
+
+    def test_path_escape_refused(self):
+        outside = os.path.join(self.td, "outside.txt")
+        with open(outside, "w") as f:
+            f.write("x")
+        r = execute_action("files.delete", {"name": outside}, roots=self.roots)
+        self.assertFalse(r["ok"])
+
+    def test_missing_file(self):
+        r = execute_action("files.delete", {"name": "ghost.txt"}, roots=self.roots)
         self.assertFalse(r["ok"])
 
 
