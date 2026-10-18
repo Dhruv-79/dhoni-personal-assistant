@@ -25,9 +25,10 @@ capabilities:
   - system status and health (gateway, Ollama, tasks)
   - reminders and proactive notifications (ntfy) when scheduled
   - safe tool execution with 3-tier safety (silent / notify / ask)
+  - system actions: open allowlisted sites (Google/YouTube/Gmail) and apps, create desktop folders - always audited
 
 limits:
-  - no internet browsing (local-only by design)
+  - no arbitrary internet browsing; browser opens only allowlisted https sites (user-approved 2026-10-17)
   - no sending mail or WhatsApp yet (planned)
   - small model: admits uncertainty instead of guessing
 
