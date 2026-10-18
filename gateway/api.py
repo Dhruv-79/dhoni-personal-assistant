@@ -327,6 +327,52 @@ def _dispatch_action(intent):
         return f"[Error: {e}]"
 
 
+# ---- A2 ask-tier: destructive actions hold for a spoken yes/no (STOP cancels) ----
+_PENDING = {"intent": None, "ts": 0.0}
+_PENDING_TTL = 60  # seconds before an unanswered ask auto-expires
+_YES = re.compile(r"^(?:yes|yeah|yep|yup|sure|do it|go ahead|confirm|affirmative|please do|that's right)\b",
+                  re.I)
+_NO = re.compile(r"^(?:no|nope|nah|don'?t|do not|cancel|stop|never ?mind|nevermind|abort|forget it)\b",
+                 re.I)
+
+
+def _ask_or_run(intent):
+    """Non-destructive -> run now. Destructive -> hold + spoken ask (A2)."""
+    global _PENDING
+    from brain.actions import requires_confirmation, confirm_prompt
+    if requires_confirmation(intent):
+        _PENDING = {"intent": intent, "ts": time.time()}
+        prompt = confirm_prompt(intent)
+        print(f"[action] ask-tier pending: {intent['action']} {intent.get('args')} -> {prompt!r}")
+        threading.Thread(target=_speak_async, args=(prompt,), daemon=True).start()
+        return prompt
+    return _dispatch_action(intent)
+
+
+def _resolve_pending(text):
+    """A yes/no/stop utterance answering a held action -> spoken result, else None."""
+    global _PENDING
+    held = _PENDING.get("intent")
+    if not held:
+        return None
+    t = (text or "").strip()
+    if time.time() - _PENDING["ts"] > _PENDING_TTL:
+        _PENDING = {"intent": None, "ts": 0.0}
+        print("[action] pending confirm expired")
+        return None
+    if _NO.match(t):
+        _PENDING = {"intent": None, "ts": 0.0}
+        spoken = "Cancelled, boss."
+        print(f"[action] user declined: {held['action']}")
+        threading.Thread(target=_speak_async, args=(spoken,), daemon=True).start()
+        return spoken
+    if _YES.match(t):
+        _PENDING = {"intent": None, "ts": 0.0}
+        print(f"[action] user confirmed: {held['action']}")
+        return _dispatch_action(held)
+    return None  # unrelated text - the ask stays pending until yes/no/TTL
+
+
 @app.post("/listen")
 async def listen_endpoint(request: Request):
     """Audio bytes -> transcript (+ voice action when from the hotword daemon).
@@ -514,11 +560,20 @@ def chat_endpoint(req: ChatRequest, request: Request):
             history = history[-2:]
             summary = None
         # system actions (Fix 3): routed BEFORE the LLM - regex is instant and
-        # the LLM fallback only fires for short utterances with action verbs
+        # the LLM fallback only fires for short utterances with action verbs.
+        # A2: a held destructive ask is answered first (yes/no/stop), so a bare
+        # "yes" never reaches the LLM while a confirmation is pending.
         from brain.actions import route_intent
+        resolved = _resolve_pending(req.prompt)
+        if resolved is not None:
+            chat_history.append({"role": "user", "content": req.prompt})
+            chat_history.append({"role": "assistant", "content": resolved})
+            print(f"[chat] {datetime.now().isoformat(timespec='seconds')} "
+                  f"pending-resolved {req.prompt[:40]!r}")
+            return {"response": resolved, "action": "pending_resolved"}
         intent = route_intent(req.prompt, use_llm=True)
         if intent:
-            response = _dispatch_action(intent)
+            response = _ask_or_run(intent)
             chat_history.append({"role": "user", "content": req.prompt})
             chat_history.append({"role": "assistant", "content": response})
             print(f"[chat] {datetime.now().isoformat(timespec='seconds')} "
@@ -564,14 +619,24 @@ class ActionRequest(BaseModel):
 
 @app.post("/action")
 def action_endpoint(req: ActionRequest):
-    """Text -> intent router -> user-session execution (dashboard/tests)."""
-    from brain.actions import route_intent
+    """Text -> intent router -> user-session execution (dashboard/tests).
+
+    Destructive actions return needs_confirm=True and hold for a yes/no via
+    /chat (POST {"prompt":"yes"}) within 60s.
+    """
+    from brain.actions import route_intent, requires_confirmation
+    # answer a pending ask first (mirrors the /chat voice flow)
+    resolved = _resolve_pending(req.text)
+    if resolved is not None:
+        return {"matched": True, "action": "pending_resolved", "response": resolved}
     intent = route_intent(req.text, use_llm=True)
     if not intent:
         return {"matched": False, "response": "No action matched."}
-    spoken = _dispatch_action(intent)
+    spoken = _ask_or_run(intent)
     return {"matched": True, "action": intent["action"], "args": intent["args"],
-            "source": intent.get("source"), "response": spoken}
+            "source": intent.get("source"),
+            "needs_confirm": requires_confirmation(intent),
+            "response": spoken}
 
 @app.post("/chat/reset")
 def chat_reset_endpoint():

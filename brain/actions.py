@@ -26,7 +26,8 @@ ALLOWED_APPS = {
 }
 
 _ACTION_VERBS = re.compile(
-    r"\b(open|launch|start|create|make|new|delete|remove|rename|move|list)\b", re.I)
+    r"\b(open|launch|start|create|make|new|delete|remove|rename|move|copy|list|trash)\b",
+    re.I)
 
 _OPEN_SITE = re.compile(
     r"\b(?:open|launch|start|show|bring up|pull up|fire up)\b[^.?!]{0,40}?"
@@ -55,6 +56,34 @@ _CREATE_FOLDER_NAMELESS = re.compile(
     r"\b(?:create|make|new)\b[^.?!]{0,20}?\bfolder\b[^.?!]{0,30}?\bon\s+(?:the\s+)?desktop\b",
     re.I)
 
+# ---- A2 file ops: lazy name + lookahead so "delete report from desktop"
+# captures "report", not "report from desktop" (spaces are name chars) ----
+_LEAD = r"(?:the\s+|a\s+|an\s+|file\s+|folder\s+|directory\s+)*"
+_FNAME = r"[A-Za-z0-9][A-Za-z0-9 _.\-]{0,59}"
+_FNAME_LAZY = r"[A-Za-z0-9][A-Za-z0-9 _.\-]{0,59}?"
+_ROOT_KW = r"(?:desktop|documents|downloads)"
+
+_DELETE = re.compile(
+    r"\b(?:delete|remove|trash)\b[^.?!]{0,20}?" + _LEAD + r"(?P<name>" + _FNAME_LAZY +
+    r")(?=\s+from\s+(?:the\s+)?" + _ROOT_KW + r"\b|\s*$)"
+    r"(?:\s+from\s+(?:the\s+)?(?P<root>" + _ROOT_KW + r"))?",
+    re.I)
+
+_RENAME = re.compile(
+    r"\brename\b[^.?!]{0,20}?" + _LEAD + r"(?P<name>" + _FNAME_LAZY +
+    r")(?=\s+to\s)[^.?!]{0,5}?\bto\b\s+(?P<new>" + _FNAME + r")",
+    re.I)
+
+_MOVE = re.compile(
+    r"\bmove\b[^.?!]{0,20}?" + _LEAD + r"(?P<name>" + _FNAME_LAZY +
+    r")(?=\s+to\s)[^.?!]{0,5}?\bto\s+(?:the\s+)?(?:folder\s+)?(?P<dest>" + _ROOT_KW + r")\b",
+    re.I)
+
+_COPY = re.compile(
+    r"\bcopy\b[^.?!]{0,20}?" + _LEAD + r"(?P<name>" + _FNAME_LAZY +
+    r")(?=\s+to\s)[^.?!]{0,5}?\bto\s+(?:the\s+)?(?:folder\s+)?(?P<dest>" + _ROOT_KW + r")\b",
+    re.I)
+
 
 def _regex_route(text):
     t = (text or "").strip()
@@ -81,6 +110,31 @@ def _regex_route(text):
                 "args": {"name": next((n for n in names if n), ""),
                          "parent": "desktop"},
                 "source": "regex"}
+    # A2 file ops — rename before move (both use "X to Y")
+    m = _RENAME.search(t)
+    if m:
+        return {"action": "files.rename",
+                "args": {"name": m.group("name").strip(),
+                         "new_name": m.group("new").strip()},
+                "source": "regex"}
+    m = _MOVE.search(t)
+    if m:
+        return {"action": "files.move",
+                "args": {"name": m.group("name").strip(),
+                         "dest": m.group("dest").lower()},
+                "source": "regex"}
+    m = _COPY.search(t)
+    if m:
+        return {"action": "files.copy",
+                "args": {"name": m.group("name").strip(),
+                         "dest": m.group("dest").lower()},
+                "source": "regex"}
+    m = _DELETE.search(t)
+    if m:
+        return {"action": "files.delete",
+                "args": {"name": m.group("name").strip(),
+                         "root": (m.groupdict().get("root") or "").lower()},
+                "source": "regex"}
     return None
 
 
@@ -91,6 +145,10 @@ _LLM_SYSTEM = (
     '{"action":"browser.open","args":{"site":"google|youtube|gmail","url":"<canonical>"}} '
     '{"action":"app.open","args":{"app":"<one of: '+", ".join(sorted(ALLOWED_APPS))+'>"}} '
     '{"action":"files.create_folder","args":{"name":"<folder name>","parent":"desktop"}} '
+    '{"action":"files.delete","args":{"name":"<file or folder name>","root":"desktop|documents|downloads|<empty>"}} '
+    '{"action":"files.rename","args":{"name":"<current name>","new_name":"<new name>"}} '
+    '{"action":"files.move","args":{"name":"<name>","dest":"desktop|documents|downloads"}} '
+    '{"action":"files.copy","args":{"name":"<name>","dest":"desktop|documents|downloads"}} '
     'If the command is not one of these, or you are unsure, reply {"action": null}.'
 )
 
@@ -138,7 +196,46 @@ def validate(intent):
             return None
         return {"action": a, "args": {"name": name, "parent": parent},
                 "source": intent.get("source")}
+    if a == "files.delete":
+        name = str(args.get("name", "")).strip()
+        root = str(args.get("root", "") or "").lower().strip()
+        if not name or (root and root not in ("desktop", "documents", "downloads")):
+            return None
+        return {"action": a, "args": {"name": name, "root": root},
+                "source": intent.get("source")}
+    if a == "files.rename":
+        name = str(args.get("name", "")).strip()
+        new_name = str(args.get("new_name", "")).strip()
+        if not name or not new_name:
+            return None
+        return {"action": a, "args": {"name": name, "new_name": new_name},
+                "source": intent.get("source")}
+    if a in ("files.move", "files.copy"):
+        name = str(args.get("name", "")).strip()
+        dest = str(args.get("dest", "")).lower().strip()
+        if not name or dest not in ("desktop", "documents", "downloads"):
+            return None
+        return {"action": a, "args": {"name": name, "dest": dest},
+                "source": intent.get("source")}
     return None
+
+
+# destructive ops hold for a spoken yes/no before running (gateway owns the ask)
+CONFIRM_ACTIONS = {"files.delete"}
+
+
+def requires_confirmation(intent):
+    """True when the user's voice must confirm before execution (ask-tier)."""
+    return isinstance(intent, dict) and intent.get("action") in CONFIRM_ACTIONS
+
+
+def confirm_prompt(intent):
+    """Short spoken ask for the pending-confirmation flow."""
+    a = (intent or {}).get("action")
+    args = (intent or {}).get("args") or {}
+    if a == "files.delete":
+        return f"Shall I delete {args.get('name', 'that')}, boss? Yes or no."
+    return f"Shall I run {a}, boss? Yes or no."
 
 
 def route_intent(text, use_llm=True):
