@@ -59,6 +59,11 @@ $cAction = New-ScheduledTaskAction -Execute $Python -Argument "`"D:\DHONI\gatewa
 Register-ScheduledTask -TaskName "DhoniCapture" -Action $cAction -Force -ErrorAction Continue | Out-Null
 "registered DhoniCapture" | Out-File $out -Append
 
+# --- Action task (on-demand, no trigger; user session so launched UI is visible) ---
+$aAction = New-ScheduledTaskAction -Execute $Python -Argument "`"D:\DHONI\gateway\run_action.py`""
+Register-ScheduledTask -TaskName "DhoniAction" -Action $aAction -Force -ErrorAction Continue | Out-Null
+"registered DhoniAction" | Out-File $out -Append
+
 # --- Start now (dashboard intentionally NOT started: opens on demand only) ---
 Start-ScheduledTask "DhoniWatchdog" -ErrorAction Continue
 "started watchdog" | Out-File $out -Append
@@ -75,7 +80,7 @@ $wi = Get-ScheduledTaskInfo -TaskName "DhoniWatchdog"
 "gw: lastresult=$($gi.LastTaskResult) state=$((Get-ScheduledTask -TaskName DhoniGateway).State)" | Out-File $out -Append
 "wd: lastresult=$($wi.LastTaskResult) state=$((Get-ScheduledTask -TaskName DhoniWatchdog).State)" | Out-File $out -Append
 # truthful per-task check (a failed Register-ScheduledTask above must not go unnoticed)
-foreach ($t in @("DhoniGateway","DhoniWatchdog","DhoniDashboard","DhoniOrb","DhoniSpeak","DhoniListen","DhoniCapture")) {
+foreach ($t in @("DhoniGateway","DhoniWatchdog","DhoniDashboard","DhoniOrb","DhoniSpeak","DhoniListen","DhoniCapture","DhoniAction")) {
     $st = try { (Get-ScheduledTask -TaskName $t -ErrorAction Stop).State.ToString() } catch { "MISSING" }
     "task $t = $st" | Out-File $out -Append
 }

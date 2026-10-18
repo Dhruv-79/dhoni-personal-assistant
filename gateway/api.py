@@ -278,6 +278,55 @@ def _set_voice_engine(engine):
     return engine
 
 
+# ---- system actions (Fix 3 / A1): intent -> user-session runner -> spoken confirm ----
+_ACTION_JOB = r"D:\dhoni-data\logs\action_job.json"
+_ACTION_RESULT = r"D:\dhoni-data\logs\action_result.json"
+
+
+def _dispatch_action(intent):
+    """Hand a validated intent to the DhoniAction user-session task and wait
+    briefly for its result so the spoken confirmation is truthful."""
+    action = intent.get("action")
+    args = intent.get("args") or {}
+    source = intent.get("source", "unknown")
+    try:
+        import subprocess
+        os.makedirs(os.path.dirname(_ACTION_JOB), exist_ok=True)
+        try:
+            os.remove(_ACTION_RESULT)
+        except OSError:
+            pass
+        with open(_ACTION_JOB, "w", encoding="utf-8") as f:
+            json.dump({"action": action, "args": args, "source": source,
+                       "ts": time.time()}, f)
+        subprocess.run(["schtasks", "/run", "/tn", "DhoniAction"],
+                       capture_output=True, timeout=15,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+        deadline = time.time() + 12
+        spoken = "On it, boss."
+        ok = False
+        while time.time() < deadline:
+            try:
+                with open(_ACTION_RESULT, "r", encoding="utf-8") as f:
+                    res = json.load(f)
+                spoken = res.get("spoken") or ("Done boss." if res.get("ok")
+                                               else "That failed, boss.")
+                ok = bool(res.get("ok"))
+                break
+            except Exception:
+                time.sleep(0.25)
+        print(f"[action] {datetime.now().isoformat(timespec='seconds')} "
+              f"{action} {args} src={source} ok={ok}")
+        threading.Thread(target=_speak_async, args=(spoken,), daemon=True).start()
+        return spoken
+    except Exception as e:
+        print(f"[action] dispatch failed: {e}")
+        threading.Thread(target=_speak_async,
+                         args=("I could not run that action, boss.",),
+                         daemon=True).start()
+        return f"[Error: {e}]"
+
+
 @app.post("/listen")
 async def listen_endpoint(request: Request):
     """Audio bytes -> transcript (+ voice action when from the hotword daemon).
@@ -464,6 +513,17 @@ def chat_endpoint(req: ChatRequest, request: Request):
         if is_voice:
             history = history[-2:]
             summary = None
+        # system actions (Fix 3): routed BEFORE the LLM - regex is instant and
+        # the LLM fallback only fires for short utterances with action verbs
+        from brain.actions import route_intent
+        intent = route_intent(req.prompt, use_llm=True)
+        if intent:
+            response = _dispatch_action(intent)
+            chat_history.append({"role": "user", "content": req.prompt})
+            chat_history.append({"role": "assistant", "content": response})
+            print(f"[chat] {datetime.now().isoformat(timespec='seconds')} "
+                  f"action={intent['action']} src={intent.get('source')} {req.prompt[:50]!r}")
+            return {"response": response, "action": intent["action"]}
         response = answer_with_vault(req.prompt, history=history,
                                      summary=summary,
                                      on_text=None if gate else _on_sentence,
@@ -498,6 +558,20 @@ def get_memory_endpoint(key: str):
 def run_tool_endpoint(req: ToolRequest):
     result = run_safe_command(req.name, req.args)
     return {"status": "success", "result": result}
+
+class ActionRequest(BaseModel):
+    text: str
+
+@app.post("/action")
+def action_endpoint(req: ActionRequest):
+    """Text -> intent router -> user-session execution (dashboard/tests)."""
+    from brain.actions import route_intent
+    intent = route_intent(req.text, use_llm=True)
+    if not intent:
+        return {"matched": False, "response": "No action matched."}
+    spoken = _dispatch_action(intent)
+    return {"matched": True, "action": intent["action"], "args": intent["args"],
+            "source": intent.get("source"), "response": spoken}
 
 @app.post("/chat/reset")
 def chat_reset_endpoint():
