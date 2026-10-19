@@ -26,17 +26,17 @@ LOCK_PATH = r"D:\dhoni-data\logs\listen.lock"
 VOSK_MODEL = r"D:\dhoni-data\stt\vosk\vosk-model-small-en-us-0.15"
 VOSK_MODEL_HI = r"D:\dhoni-data\stt\vosk\vosk-model-small-hi-0.22"
 
-# Single wake word: "MAHI" (Dhoni's nickname). Direct matches cover mah[iy] and
-# the EN mangling "my he"; fusion covers "MAHI MAR RAHA H"-style utterances
-# (EN my/mahi + HI fragment within FUSION_WINDOW_S) using the second (Hindi)
-# vosk model. Everything else stays asleep - Ctrl+Alt+T remains the catchphrase-free path.
-WAKE_RE = re.compile(
-    r"(?:"
-    r"\b(mah[iy]|mahendr[ao]|mahe)\b"
-    r"|"
-    r"\bmy\s+he\b"
-    r")", re.IGNORECASE)
-EN_MAHI_RE = re.compile(r"\b(my|mah[iy]|mari|may\s+he|mohe|morry|mahi)\b", re.IGNORECASE)
+# Single wake word: "MAHI" (Dhoni's nickname). 2026-10-19 reliability fix (user
+# obs "MAHI not always responsive"): logs showed false wakes on partial probes
+# ('my he' mid-word in "my health") and fusion firing on bare English "my" +
+# any Hindi fragment within 6s - both hijacked the session for ~9s and masked
+# real wakes. Now: direct wake needs the mah[iy] core; the "my he" mangling is
+# accepted only on FULL vosk results (a complete "my he" utterance is almost
+# certainly MAHI, a truncated partial is almost certainly English); fusion
+# needs a MAHI-like EN token, never bare "my"/"may he".
+WAKE_RE = re.compile(r"\b(?:mah[iy]|mahendr[ao]|mahe)\b", re.IGNORECASE)
+WAKE_FULL_RE = re.compile(r"\bmy\s+he\b", re.IGNORECASE)   # full results only
+EN_MAHI_RE = re.compile(r"\b(mah[iy]|mari|mohe|morry|mahi|mahe)\b", re.IGNORECASE)
 HI_MAR_RE = re.compile(r"रह|मार|मरा|मारे|मरे")
 HI_MAHI_RE = re.compile(r"मह[ीि]|माही|महेंद्र")
 FUSION_WINDOW_S = 6.0
@@ -148,6 +148,7 @@ def strip_wake(text):
     """Wake phrase + spoken ack removed -> what the user actually asked."""
     t = text or ""
     out = WAKE_RE.sub(" ", t)
+    out = WAKE_FULL_RE.sub(" ", out)   # full-result "my he" mangling wakes strip too
     if out != t:  # wake phrase present -> also drop fillers/ack around it
         out = STRIP_EXTRA.sub(" ", out)
         out = re.sub(r"^\s*(hey|hi|hello|ok|okay|yo)[,\s]+", "", out, flags=re.IGNORECASE)
@@ -256,16 +257,16 @@ def main():
                 print(f"[listen] diag tick={tick} chunk={len(chunk)} rms={_rms(chunk):.0f}")
 
             # --- sleeping: vosk streaming wake phrase (EN + HI models) or hotkey ---
-            probes = []
+            probes = []  # (text, is_full): full results can carry the "my he" mangling
             for rk in ((rec_wake, rec_hi) if rec_hi is not None else (rec_wake,)):
                 try:
                     if rk.AcceptWaveform(chunk.tobytes()):
-                        probes.append(json.loads(rk.Result()).get("text", ""))
+                        probes.append((json.loads(rk.Result()).get("text", ""), True))
                     else:
-                        probes.append(json.loads(rk.PartialResult()).get("partial", ""))
+                        probes.append((json.loads(rk.PartialResult()).get("partial", ""), False))
                 except Exception:
                     pass
-            probe = next((p for p in probes if p), "")
+            probe = next((p for p, f in probes if p), "")
             rms_now = _rms(chunk)
             now = time.time()
             if probe and now - getattr(main, "_last_heard_log", 0) > 1.5:
@@ -277,10 +278,10 @@ def main():
 
             kind, probe_text = None, ""
             if now - last_wake >= WAKE_COOLDOWN_S:
-                for p in probes:
+                for p, is_full in probes:
                     if not p:
                         continue
-                    if WAKE_RE.search(p):
+                    if WAKE_RE.search(p) or (is_full and WAKE_FULL_RE.search(p)):
                         kind, probe_text = "wake", p
                         break
                     if EN_MAHI_RE.search(p):
