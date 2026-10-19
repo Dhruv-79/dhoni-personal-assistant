@@ -572,6 +572,21 @@ def chat_endpoint(req: ChatRequest, request: Request):
                   f"pending-resolved {req.prompt[:40]!r}")
             return {"response": resolved, "action": "pending_resolved"}
         intent = route_intent(req.prompt, use_llm=True)
+        if intent and intent["action"] == "mail.read":
+            # B1: IMAP + local briefing runs inline (no runner - may take >12s
+            # and lives on vault creds); spoken like an action, history kept
+            from brain.mail_check import read_mail
+            res = read_mail()
+            response = res.get("spoken") or "I could not check the mail, boss."
+            chat_history.append({"role": "user", "content": req.prompt})
+            chat_history.append({"role": "assistant", "content": response})
+            if not gate:
+                threading.Thread(target=_speak_async, args=(response,), daemon=True).start()
+            print(f"[chat] {datetime.now().isoformat(timespec='seconds')} "
+                  f"mail.read ok={res.get('ok')} counts={res.get('counts')} "
+                  f"errors={len(res.get('errors') or [])}")
+            return {"response": response, "action": "mail.read",
+                    "counts": res.get("counts")}
         if intent:
             response = _ask_or_run(intent)
             chat_history.append({"role": "user", "content": req.prompt})
@@ -579,18 +594,34 @@ def chat_endpoint(req: ChatRequest, request: Request):
             print(f"[chat] {datetime.now().isoformat(timespec='seconds')} "
                   f"action={intent['action']} src={intent.get('source')} {req.prompt[:50]!r}")
             return {"response": response, "action": intent["action"]}
+        # B1 live info: current-fact questions fetch free DDG snippets injected
+        # into the user prompt (system prefix untouched); sources appended to
+        # the returned text but NOT to history and NOT spoken
+        web_results = None
+        try:
+            from brain.web_search import is_live_query, search, format_context, sources_block
+            if is_live_query(req.prompt):
+                web_results = search(req.prompt)
+        except Exception as e:
+            print(f"[web] live search skipped: {e}")
+            web_results = None
+        web_ctx = format_context(web_results) if web_results else None
         response = answer_with_vault(req.prompt, history=history,
                                      summary=summary,
                                      on_text=None if gate else _on_sentence,
-                                     voice=is_voice)
+                                     voice=is_voice,
+                                     extra_context=web_ctx)
         if response.startswith("[Error"):
             raise RuntimeError(response)
         chat_history.append({"role": "user", "content": req.prompt})
         chat_history.append({"role": "assistant", "content": response})
         if len(chat_history) > MAX_HISTORY:
             del chat_history[: len(chat_history) - MAX_HISTORY]
-        print(f"[chat] {datetime.now().isoformat(timespec='seconds')} {req.prompt[:60]!r} -> {len(response)} chars in {time.time() - t0:.1f}s")
-        return {"response": response}
+        out = response
+        if web_results:
+            out = response + sources_block(web_results)
+        print(f"[chat] {datetime.now().isoformat(timespec='seconds')} {req.prompt[:60]!r} -> {len(response)} chars in {time.time() - t0:.1f}s{' (web)' if web_results else ''}")
+        return {"response": out}
     except Exception as e:
         print(f"[chat] {datetime.now().isoformat(timespec='seconds')} {req.prompt[:60]!r} -> ERROR {e}")
         return {"response": f"[Error: {e}]"}
@@ -632,6 +663,12 @@ def action_endpoint(req: ActionRequest):
     intent = route_intent(req.text, use_llm=True)
     if not intent:
         return {"matched": False, "response": "No action matched."}
+    if intent["action"] == "mail.read":
+        from brain.mail_check import read_mail
+        res = read_mail()
+        return {"matched": True, "action": "mail.read",
+                "counts": res.get("counts"), "ok": res.get("ok"),
+                "response": res.get("spoken") or "I could not check the mail, boss."}
     spoken = _ask_or_run(intent)
     return {"matched": True, "action": intent["action"], "args": intent["args"],
             "source": intent.get("source"),

@@ -143,6 +143,18 @@ class TestA2Router(unittest.TestCase):
         hit = validate({"action": "files.move", "args": {"name": "x", "dest": "system32"}})
         self.assertIsNone(hit)
 
+    def test_read_mail_route(self):
+        for q in ("read my mail", "check my emails", "check my inbox",
+                  "any new mail?", "do I have any unread mail"):
+            hit = route_intent(q, use_llm=False)
+            self.assertIsNotNone(hit, q)
+            self.assertEqual(hit["action"], "mail.read", q)
+
+    def test_open_gmail_still_browser(self):
+        # "open gmail" is the web inbox (A1 live behavior), not the IMAP check
+        hit = route_intent("open gmail", use_llm=False)
+        self.assertEqual(hit["action"], "browser.open")
+
 
 class TestA2Executor(unittest.TestCase):
     def setUp(self):

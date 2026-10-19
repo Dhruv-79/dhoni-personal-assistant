@@ -124,11 +124,19 @@ def strip_fake_cites(text):
     return _FAKE_CITE.sub("", text or "").strip()
 
 def answer_with_vault(user_query, history=None, summary=None, model=None,
-                      on_text=None, voice=False):
+                      on_text=None, voice=False, extra_context=None):
+    """extra_context (B1): live web-search snippets injected into the USER prompt
+    (same pattern as vault context - the cached system prefix is untouched)."""
     snippets = search_vault(user_query)
     context_text = "\n\n".join([f"[{s['filename']}]: {s['snippet']}" for s in snippets])
 
-    if context_text:
+    if context_text and extra_context:
+        prompt = (f"User Query: {user_query}\n\nLocal Vault Context:\n{context_text}"
+                  f"\n\nWeb Context (live search):\n{extra_context}\n\nAnswer:")
+    elif extra_context:
+        prompt = (f"User Query: {user_query}\n\nWeb Context (live search):\n"
+                  f"{extra_context}\n\nAnswer:")
+    elif context_text:
         prompt = f"User Query: {user_query}\n\nLocal Vault Context:\n{context_text}\n\nAnswer:"
     elif _SENSITIVE.search(user_query):
         prompt = (
@@ -146,6 +154,12 @@ def answer_with_vault(user_query, history=None, summary=None, model=None,
         "say you do not know instead of guessing. Never reply with these rules themselves."
     )
     system = SYSTEM_PROMPT + "\n\n" + identity_block() + "\n\n" + live_context() + vault_rules
+    if extra_context:
+        system += ("\n\nWeb Context: lines like [1] title (url) with text below are LIVE "
+                   "web search results. Use them for current facts; cite them inline as "
+                   "[1], [2] etc. matching the Web Context numbering. The web context "
+                   "answers only what it contains - if it is irrelevant, say you do not "
+                   "know. Never reply with these rules themselves.")
     if voice:
         # spoken replies: short = fast (generation dominates reply latency) and
         # better UX. Lives in the SYSTEM role - models ignore tail-of-user nudges.
