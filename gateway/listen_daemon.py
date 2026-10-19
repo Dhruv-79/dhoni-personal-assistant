@@ -199,12 +199,21 @@ def main():
         print(f"[listen] hindi wake model unavailable: {e} (EN wake only)")
     print(f"[listen] listener started pid={os.getpid()} wake='MAHI'")
 
-    mic = {"data": [], "lock": threading.Lock(), "rec": None, "rec_t0": 0.0}
+    # 1.5s rolling prebuffer: wake detection lags vosk partial formation by
+    # ~0.3-0.6s, so words spoken in the same breath as "MAHI" happened BEFORE
+    # the wake chunk - without this they never reached the recording (user obs
+    # 2026-10-19 "misses some words"). Prepended to rec at wake.
+    mic = {"data": [], "lock": threading.Lock(), "rec": None, "rec_t0": 0.0,
+           "pre": None}
+    from collections import deque
+    mic["pre"] = deque(maxlen=max(4, int(1.5 * SR / BLOCK)))  # ~15 blocks = 1.5s
 
     def on_audio(indata, frames, timeinfo, status):
         flat = indata.copy().reshape(-1)
         with mic["lock"]:
             mic["data"].append(flat)
+            if mic["pre"] is not None:
+                mic["pre"].append(flat)
             if mic["rec"] is not None:
                 mic["rec"].append(flat)
 
@@ -314,7 +323,9 @@ def main():
                 daemon=True).start()
             _set_state("listening")
             with mic["lock"]:
-                mic["rec"] = [chunk]
+                # prepend the 1.5s rolling prebuffer so same-breath words
+                # spoken before vosk finalized the wake partial are kept
+                mic["rec"] = (list(mic["pre"]) or [chunk])
                 mic["rec_t0"] = now
             rec_wake.Reset()
             if rec_hi is not None:
@@ -370,8 +381,10 @@ def main():
                     continue
                 if now_t >= deadline:
                     break
-                if command_said and quiet_t >= 1.2:
-                    break            # command captured in (or right after) the wake utterance
+                if command_said and quiet_t >= 2.5:
+                    break            # command captured; 1.2s cut mid-thought (user
+                                     # obs "misses some words") - 2.5s tolerates
+                                     # natural hesitations, 9s deadline still caps
                 if acked and quiet_t >= 3.0:
                     break            # acknowledged, then user went quiet -> done
                 if not acked and not command_said and quiet_t >= 2.5:
