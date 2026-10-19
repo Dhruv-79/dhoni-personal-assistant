@@ -26,7 +26,13 @@ ALLOWED_APPS = {
 }
 
 _ACTION_VERBS = re.compile(
-    r"\b(open|launch|start|create|make|new|delete|remove|rename|move|copy|list|trash)\b",
+    r"\b(open|launch|start|create|make|new|delete|remove|rename|move|copy|list|trash|"
+    r"read|check)\b", re.I)
+
+_MAIL_READ = re.compile(
+    r"(?:\b(?:read|check|see|fetch|open|any)\b[^.?!]{0,25}?\b(?:my\s+)?(?:mail|emails?|inbox)\b"
+    r"|\ban?y\s+(?:new|unread|fresh)\s+(?:mail|emails?)\b"
+    r"|\b(?:new|unread)\s+(?:mail|emails?)\b(?:\s+in\s+my\s+(?:inbox|mail))?)",
     re.I)
 
 _OPEN_SITE = re.compile(
@@ -135,6 +141,9 @@ def _regex_route(text):
                 "args": {"name": m.group("name").strip(),
                          "root": (m.groupdict().get("root") or "").lower()},
                 "source": "regex"}
+    # B1: on-demand mail check (gateway handles IMAP inline - no runner needed)
+    if _MAIL_READ.search(t):
+        return {"action": "mail.read", "args": {}, "source": "regex"}
     return None
 
 
@@ -149,6 +158,7 @@ _LLM_SYSTEM = (
     '{"action":"files.rename","args":{"name":"<current name>","new_name":"<new name>"}} '
     '{"action":"files.move","args":{"name":"<name>","dest":"desktop|documents|downloads"}} '
     '{"action":"files.copy","args":{"name":"<name>","dest":"desktop|documents|downloads"}} '
+    '{"action":"mail.read","args":{}} '
     'If the command is not one of these, or you are unsure, reply {"action": null}.'
 )
 
@@ -217,6 +227,8 @@ def validate(intent):
             return None
         return {"action": a, "args": {"name": name, "dest": dest},
                 "source": intent.get("source")}
+    if a == "mail.read":
+        return {"action": a, "args": {}, "source": intent.get("source")}
     return None
 
 

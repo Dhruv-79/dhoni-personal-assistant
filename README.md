@@ -2,7 +2,7 @@
 
 DHONI (**D**ynamic **H**uman-**O**riented **N**eural **I**ntelligence) is a private, 100% local, zero-cost personal assistant running on **EMPEROR-79** (Windows 11, i5-8365U, 8 GB RAM). No cloud APIs, no subscriptions, no telemetry â€” powered entirely by local Ollama (`qwen2.5:1.5b`) and SQLite.
 
-> Status: **Fix 1 (LIVE) + Fix 2 (grounding) + visual polish + orb Aâ€“B + voice OUT (TTS) + voice IN (whisper STT, "DHONI, you there" wake + Ctrl+Alt+T talk switch, mic button, reply-speed pass + muscular AI-trained voice (RVC clone, ONNX-fast, auto mode with Piper fallback) + boot-ready (gateway pre-warms voice at startup and speaks "Ready boss, lets get going") + orb idle-static + single wake word MAHI + immediate "Yes boss! Let's get to work." ack + mic stream watchdog complete.** Next: Part B1+B2 daily mail (on-demand IMAP check + vault; 9:30 AM digest + sticky notes), Fix 5 (HUD/SSE). Free-tier/local-only always â€” cloud needs Dhruv's explicit go-ahead.
+> Status: **Fix 1 (LIVE) + Fix 2 (grounding) + visual polish + orb Aâ€“B + voice OUT (TTS) + voice IN (whisper STT, "DHONI, you there" wake + Ctrl+Alt+T talk switch, mic button, reply-speed pass + muscular AI-trained voice (RVC clone, ONNX-fast, auto mode with Piper fallback) + boot-ready (gateway pre-warms voice at startup and speaks "Ready boss, lets get going") + orb idle-static + single wake word MAHI + immediate "Yes boss! Let's get to work." ack + mic stream watchdog complete + Fix 3 A1/A2 actions (open sites/apps, folder + file ops behind a spoken confirm) + **B1 live info (free cited web search — weather/news live-tested 2026-10-19 — plus read-only inbox check, Gmail vault creds pending user setup)**.** Next: Part B2 (9:30 AM digest + sticky notes), Fix 5 (HUD/SSE). Free-tier/local-only always â€” cloud needs Dhruv's explicit go-ahead.
 
 ---
 
@@ -81,18 +81,43 @@ Logs: `D:\dhoni-data\logs\` â€” `gateway.log`, `watchdog.log`, `heartbeat.l
 ## Muscular AI-trained voice (RVC)
 
 DHONI's default speaking voice is a **muscular AI-trained voice** â€" an RVC v2 clone trained on cleaned interview audio (training tooling lives in `rvc/`): Kaggle free-T4 offline kernel (~1-3 h, free tier) -> `dhoni_infer.pth` in `D:\dhoni-data\tts\rvc\weights\`. Local CPU training is not viable (~21 s/iter). Live path: Piper synth -> RVC convert through ONNX Runtime (~7 s/sentence on EMPEROR-79; export + patches documented in `rvc/README.md`), with automatic fallback to plain Piper if the model fails to load or convert. At boot the gateway pre-warms the engine and announces **"Ready boss, lets get going"** when the voice is live. Manual toggle: say **"DHONI voice"** / **"normal voice"**.
+
+## Live web search + inbox check (B1, 2026-10-19)
+
+**Live search — works now, free, no API keys.** Questions that need current facts ("weather in Delhi right now", "latest news headlines", scores/prices) are detected by `is_live_query` (`brain/web_search.py`) and served from keyless sources before the local model writes the answer:
+
+| Kind | Source | Notes |
+|---|---|---|
+| Weather | **Open-Meteo** (geocoding + forecast JSON) | live-tested: real temperature/wind/clear-sky with `[1]` cite |
+| News / scores | **Google News RSS** | top headlines fed as snippets |
+| Other live facts | **Bing HTML** (best-effort) | most HTML engines bot-block this machine: DDG html/lite + API → 202 anomaly pages, Brave 429, Ecosia 403, Startpage unparseable |
+
+Snippets are injected into the **user** prompt (the cached system prefix stays untouched), the model cites them as `[1]`, and the reply gets a `Sources:` block (dashboard text only — never spoken, never stored in history). Clock, identity and static-knowledge questions **never touch the network** — gate is `is_live_query`.
+
+**Inbox check — code ready, needs your Gmail app passwords (one-time).** "Check my mail" / "read my inbox" → `brain/mail_check.py` pulls recent mail over IMAP (read-only), filters promos and list-unsubscribes, and the local model writes a short briefing. Credentials live encrypted in `D:\dhoni-data\vault` (Fernet) — never in the repo, logs, or chat. One-time setup **from your own terminal** (each account needs 2-Step Verification + a Google App Password, and IMAP enabled under Gmail Settings → Forwarding and POP/IMAP):
+
+```powershell
+cd D:\DHONI
+python brain\vault_manager.py mail_personal_user         <you@gmail.com>
+python brain\vault_manager.py mail_personal_app_password <16-char app password>
+python brain\vault_manager.py mail_work_user             <you@work.com>
+python brain\vault_manager.py mail_work_app_password     <16-char app password>
+```
+
+Until the keys exist DHONI honestly answers that the inbox is not configured (live-verified). `open gmail` still just opens the browser — only `check/read my mail` goes through IMAP.
+
 ## Development
 
 ```powershell
 cd D:\DHONI
-python -m pytest tests/ -q                            # 17 unit tests
+python -m pytest tests/ -q                            # 86 unit tests (B1)
 python tests/selftest.py                              # 15-question acceptance (live gateway) â€” currently 15/15
 python tests/selftest.py --direct --model qwen2.5:3b  # model benchmark mode
 python brain\cli.py                                   # terminal chat
 git checkout -b feature/<name>                        # branch per feature, push + open a PR
 ```
 
-**Repo:** `github.com/Dhruv-79/dhoni-personal-assistant` (private) â€” default branch `main`; feature branches are merged via PR and deleted (PRs #1â€“#19 merged so far).
+**Repo:** `github.com/Dhruv-79/dhoni-personal-assistant` (private) â€” default branch `main`; feature branches are merged via PR and deleted (PRs #1â€“#28 merged so far).
 
 ### Restore on a fresh machine
 ```powershell
@@ -132,8 +157,9 @@ powershell -ExecutionPolicy Bypass -File D:\DHONI\setup.ps1 install   # (run as 
 8. âœ… **Muscular voice + boot-ready (2026-10-14, PRs #15â€“#19)**: **muscular AI-trained voice** (RVC v2 clone trained free on Kaggle T4, tooling in `rvc/`, model in `D:\dhoni-data\tts\rvc\weights\`) as the default speaking voice via ONNX Runtime (~7 s/sentence on CPU; export + required RVC patches in `rvc/README.md`); `engine: "auto"` picks it automatically with Piper fallback (load or convert failure never yields silence); **boot-ready sequence** â€” gateway (SYSTEM, boot trigger) pre-warms the voice at startup and speaks **"Ready boss, lets get going"** when live (`ready_on_start`/`ready_phrase` in `config/tts.json`); engine stays resident (idle-unload 24 h); hard rule â€” DHONI never uses the user's name ("boss" or neutral). Voice verdict: **final**.
 9. â… **Orb idle + MAHI wake (2026-10-16, PRs #20â€“#23)**: orb **static when idle** (visible heartbeat only while listening/thinking/speaking â€” user spec); single wake word **"MAHI"** (user spec; all other phrases retired): **Hindi vosk model** (`vosk-model-small-hi-0.22`) + English model with fusion matching (EN "my/mahi" + HI fragment within 6 s) + direct manglings ("mahi", "my he"); ack **"Yes boss! Let's get to work."** spoken via gateway **`POST /speak`** (warm engine). **PR #23 (2026-10-16)**: ack now fires **immediately on wake** (the pause-gate could be skipped by a partial-ASR false command); ack echo stripped unconditionally from transcripts; **mic stream watchdog** (sounddevice can die silently -> no chunks -> BOTH wake and hotkey go deaf; auto-reopen after 5 s) = root cause of all earlier intermittency. *Live-proven by user: wake -> ack -> task -> spoken answer.*
 10. ☑ **Fix 3 — Act (A1 LIVE 2026-10-18, PR #24)**: intent router (`brain/actions.py` — regex fast-path + local-LLM fallback), allowlisted executor (`brain/tool_executor.execute_action`, no shell injection), user-session runner via new `DhoniAction` schtask (SYSTEM gateway -> visible UI), `actions.jsonl` audit. Skills live: **browser.open** (Google/YouTube/Gmail via Chrome profile), **app.open** (allowlist), **files.create_folder** (Desktop). **A2 LIVE 2026-10-18 (PR #25)**: rename/move/copy/delete under Desktop/Documents/Downloads (bare-name resolution, no overwrite, path-escape guard), delete = recoverable DHONI trash (`D:\dhoni-data\trash`) behind a spoken yes/no ask (60s TTL, "no"/"stop" cancels). Remaining: mail/reminder skills
-11. â¬œ **Fix 5 â€” Feel alive**: SSE streaming, JARVIS HUD (orb/panels/HUD-Chat-Lite), proactive reminders + ntfy
-12. â¬œ Later: phone app, mail/WhatsApp, laptop control, college portal, Money Print Turbo, hardening
+11. ☑ **Part B1 — live info (2026-10-19, PR #28)**: **free live web search** (`brain/web_search.py` — keyless sources: Open-Meteo weather (geocode + current conditions), Google News RSS headlines/scores, Bing HTML best-effort fallback; `is_live_query` gating keeps clock/identity/static-knowledge questions on the local path; snippets injected into the local model's prompt with `[1]` cites + a `Sources:` block, spoken reply untouched) + **on-demand inbox check** (`brain/mail_check.py` — read-only IMAP over SSL, promo/list-unsubscribe filter, promo-suppressed local LLM briefing, `check my mail` routed in `/chat` before the LLM; creds in the Fernet vault, honest "not configured" answer until the user stores the Gmail app passwords)
+12. â¬œ **Fix 5 â€” Feel alive**: SSE streaming, JARVIS HUD (orb/panels/HUD-Chat-Lite), proactive reminders + ntfy
+13. â¬œ Later: phone app, mail/WhatsApp, laptop control, college portal, Money Print Turbo, hardening
 
 **Free-tier rule (hard):** every component must run local/offline at zero cost (Ollama models, Kokoro/Piper ONNX, faster-whisper, on-device capture). If a needed feature has no free option â€” **ask Dhruv before using anything paid/cloud**.
 
@@ -143,14 +169,14 @@ powershell -ExecutionPolicy Bypass -File D:\DHONI\setup.ps1 install   # (run as 
 
 ## Next Session â€” Start Here
 
-Updated 2026-10-16 (repo at `main` @ PR #23). Voice, boot, orb + MAHI wake are **done**; open items:
+Updated 2026-10-19 (repo at `main` @ PR #28). Voice, boot, orb + MAHI wake, A1/A2 actions and **B1 live info** are **done**; open items:
 
 1. ~~**Orb redesign**~~ **DONE 2026-10-16 (PRs #20â€“#22)**: static-when-idle orb + single wake word **"MAHI"** (all other phrases retired) + "Yes boss! Let's get to work." ack. **Next up (user): task-assignment flow** â€” user speaks tasks after the ack, DHONI executes them.
 2. **Browser + system actions**: give DHONI rights to open a Google tab and other system actions â€” agree the allowed scope with the user first (security), then wire intents/skills.
 3. **Noting part**: store important things DHONI hears + remind later (persistent notes store + scheduled reminders; voice-triggered; will integrate with Gmail per user flow). Identity already claims notes/reminders â€” this makes it true.
-4. **Part B: daily mail** (next after A1+A2, both shipped 2026-10-18):
-   - **B1 — on-demand mail**: init encrypted vault (Gmail app passwords for both accounts), IMAP pull + spam/promo filter, "read my mail" voice check, local LLM briefing.
-   - **B2 — daily 9:30 AM digest**: morning summary + local briefing, important mails marked into the plan, separate **Personal / Professional** sticky notes on desktop, hourly trickle of new mail into notes, boot catch-up if the PC was off overnight.
+4. **Part B**:
+   - ~~**B1 — live info + on-demand mail**~~ **DONE 2026-10-19 (PR #28)**: free cited web search shipped and live-tested (weather/news); inbox-check code shipped — **user step remains**: store both Gmail app passwords with the 4 commands in the [B1 section](#live-web-search--inbox-check-b1-2026-10-19) above, then live-test "read my mail".
+   - **B2 — daily 9:30 AM digest** (next): morning summary + local briefing, important mails marked into the plan, separate **Personal / Professional** sticky notes on desktop, hourly trickle of new mail into notes, boot catch-up if the PC was off overnight.
 5. **Verify live voice-open**: say "DHONI, you there" â€¦ "open the chat" â†’ dashboard must open (intent path API-tested only).
 6. **Mic tuning if needed**: wake sensitivity (`WAKE_RE` in `listen_daemon.py`), silence thresholds, mic device order (currently 9 â†’ 1 â†’ default); pause background audio before wake tests (TV drowns the mic).
 7. **Part D stays parked** until the exact phrase "enable cloud assist".
