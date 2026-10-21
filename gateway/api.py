@@ -248,6 +248,23 @@ _OPEN_INTENT = re.compile(r"\b(open|show|bring up|launch|start)\b[^.?!]*\b(chat|
 _DHONI_VOICE = re.compile(r"\b(dhoni voice|dhoni mask|use dhoni|switch to dhoni|sound like dhoni)\b", re.I)
 _PIPER_VOICE = re.compile(r"\b(piper voice|normal voice|regular voice|switch to piper|use piper)\b", re.I)
 
+_STICKY_CMD = r"D:\dhoni-data\logs\sticky_cmd.flag"
+
+
+def _sticky_notes(verb):
+    """B2: tell the sticky daemon to show/hide the note windows (flag file)."""
+    try:
+        os.makedirs(os.path.dirname(_STICKY_CMD), exist_ok=True)
+        with open(_STICKY_CMD, "w", encoding="utf-8") as f:
+            f.write(verb)
+        spoken = ("Notes are up, boss." if verb == "show"
+                  else "Notes put away, boss.")
+        print(f"[sticky] cmd flag -> {verb}")
+        return spoken
+    except Exception as e:
+        print(f"[sticky] cmd flag failed: {e}")
+        return "I could not reach the notes, boss."
+
 
 def _voice_intent(text):
     """Return an action name if the transcribed text is a control command, else None."""
@@ -587,6 +604,16 @@ def chat_endpoint(req: ChatRequest, request: Request):
                   f"errors={len(res.get('errors') or [])}")
             return {"response": response, "action": "mail.read",
                     "counts": res.get("counts")}
+        if intent and intent["action"] in ("notes.show", "notes.hide"):
+            # B2: flag file - the sticky daemon polls it every 2s
+            response = _sticky_notes(intent["action"].split(".")[1])
+            chat_history.append({"role": "user", "content": req.prompt})
+            chat_history.append({"role": "assistant", "content": response})
+            if not gate:
+                threading.Thread(target=_speak_async, args=(response,), daemon=True).start()
+            print(f"[chat] {datetime.now().isoformat(timespec='seconds')} "
+                  f"{intent['action']} src={intent.get('source')}")
+            return {"response": response, "action": intent["action"]}
         if intent:
             response = _ask_or_run(intent)
             chat_history.append({"role": "user", "content": req.prompt})
@@ -669,6 +696,10 @@ def action_endpoint(req: ActionRequest):
         return {"matched": True, "action": "mail.read",
                 "counts": res.get("counts"), "ok": res.get("ok"),
                 "response": res.get("spoken") or "I could not check the mail, boss."}
+    if intent["action"] in ("notes.show", "notes.hide"):
+        spoken = _sticky_notes(intent["action"].split(".")[1])
+        return {"matched": True, "action": intent["action"], "args": {},
+                "source": intent.get("source"), "response": spoken}
     spoken = _ask_or_run(intent)
     return {"matched": True, "action": intent["action"], "args": intent["args"],
             "source": intent.get("source"),

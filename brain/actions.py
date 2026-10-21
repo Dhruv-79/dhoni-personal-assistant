@@ -35,6 +35,14 @@ _MAIL_READ = re.compile(
     r"|\b(?:new|unread)\s+(?:mail|emails?)\b(?:\s+in\s+my\s+(?:inbox|mail))?)",
     re.I)
 
+# B2: sticky-note windows (gateway writes sticky_cmd.flag; sticky daemon polls)
+_NOTES_SHOW = re.compile(
+    r"\b(?:show|open|display|bring(?:\s+up)?|pull\s+up|reveal)\b[^.?!]{0,20}?"
+    r"\b(?:my\s+)?(?:sticky\s+)?notes?\b", re.I)
+_NOTES_HIDE = re.compile(
+    r"\b(?:hide|close|dismiss|remove|put\s+away|shut)\b[^.?!]{0,20}?"
+    r"\b(?:my\s+)?(?:sticky\s+)?notes?\b", re.I)
+
 _OPEN_SITE = re.compile(
     r"\b(?:open|launch|start|show|bring up|pull up|fire up)\b[^.?!]{0,40}?"
     r"\b(google|youtube|gmail|google\.com|youtube\.com|mail\.google\.com)\b",
@@ -104,6 +112,12 @@ def _regex_route(text):
         return {"action": "app.open",
                 "args": {"app": m.group(1).lower()},
                 "source": "regex"}
+    # B2: sticky-note windows - BEFORE file ops so "remove notes" never
+    # becomes a files.delete intent (gateway writes sticky_cmd.flag inline)
+    if _NOTES_HIDE.search(t):
+        return {"action": "notes.hide", "args": {}, "source": "regex"}
+    if _NOTES_SHOW.search(t):
+        return {"action": "notes.show", "args": {}, "source": "regex"}
     # both orders ("named X on desktop" / "on desktop named X"); prefer the
     # match that actually captured a name over the nameless fallback
     names = []
@@ -159,6 +173,8 @@ _LLM_SYSTEM = (
     '{"action":"files.move","args":{"name":"<name>","dest":"desktop|documents|downloads"}} '
     '{"action":"files.copy","args":{"name":"<name>","dest":"desktop|documents|downloads"}} '
     '{"action":"mail.read","args":{}} '
+    '{"action":"notes.show","args":{}} '
+    '{"action":"notes.hide","args":{}} '
     'If the command is not one of these, or you are unsure, reply {"action": null}.'
 )
 
@@ -228,6 +244,8 @@ def validate(intent):
         return {"action": a, "args": {"name": name, "dest": dest},
                 "source": intent.get("source")}
     if a == "mail.read":
+        return {"action": a, "args": {}, "source": intent.get("source")}
+    if a in ("notes.show", "notes.hide"):
         return {"action": a, "args": {}, "source": intent.get("source")}
     return None
 

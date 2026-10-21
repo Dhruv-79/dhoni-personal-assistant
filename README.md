@@ -2,7 +2,7 @@
 
 DHONI (**D**ynamic **H**uman-**O**riented **N**eural **I**ntelligence) is a private, 100% local, zero-cost personal assistant running on **EMPEROR-79** (Windows 11, i5-8365U, 8 GB RAM). No cloud APIs, no subscriptions, no telemetry â€” powered entirely by local Ollama (`qwen2.5:1.5b`) and SQLite.
 
-> Status: **Fix 1 (LIVE) + Fix 2 (grounding) + visual polish + orb Aâ€“B + voice OUT (TTS) + voice IN (whisper STT, "DHONI, you there" wake + Ctrl+Alt+T talk switch, mic button, reply-speed pass + muscular AI-trained voice (RVC clone, ONNX-fast, auto mode with Piper fallback) + boot-ready (gateway pre-warms voice at startup and speaks "Ready boss, lets get going") + orb idle-static + single wake word MAHI + immediate "Yes boss! Let's get to work." ack + mic stream watchdog complete + Fix 3 A1/A2 actions (open sites/apps, folder + file ops behind a spoken confirm) + **B1 live info (free cited web search — weather/news live-tested 2026-10-19 — plus read-only inbox check, Gmail vault creds pending user setup)**.** Next: Part B2 (9:30 AM digest + sticky notes), Fix 5 (HUD/SSE). Free-tier/local-only always â€” cloud needs Dhruv's explicit go-ahead.
+> Status: **Fix 1 (LIVE) + Fix 2 (grounding) + visual polish + orb Aâ€“B + voice OUT (TTS) + voice IN (whisper STT, "DHONI, you there" wake + Ctrl+Alt+T talk switch, mic button, reply-speed pass + muscular AI-trained voice (RVC clone, ONNX-fast, auto mode with Piper fallback) + boot-ready (gateway pre-warms voice at startup and speaks "Ready boss, lets get going") + orb idle-static + single wake word MAHI + immediate "Yes boss! Let's get to work." ack + mic stream watchdog complete + Fix 3 A1/A2 actions (open sites/apps, folder + file ops behind a spoken confirm) + **B1 live info (free cited web search — weather/news live-tested 2026-10-19 — plus read-only inbox check, Gmail vault creds pending user setup)** + **B2 digest + sticky notes (branch `feature/b2-daily-digest`, PR pending — Ctrl+Alt+N / voice toggle)**.** Next: Fix 5 (HUD/SSE). Free-tier/local-only always â€” cloud needs Dhruv's explicit go-ahead.
 
 ---
 
@@ -34,7 +34,7 @@ powershell -ExecutionPolicy Bypass -File D:\DHONI\setup.ps1 uninstall
 | Way | How it works |
 |---|---|
 | **Wake word** | Say **"MAHI"** â†’ orb comes alive + **"Yes boss! Let's get to work!"** â†’ speak your task (e.g. "what time is it"). Single wake word by design; matched on a Hindi + English vosk pair with fusion fallback (EN "my/mahi" + HI fragment within 6s) because English-only ASR mangles the word |
-| **Hotkey** | Press **Ctrl+Alt+T** anywhere â†’ speak immediately, no catchphrase |
+| **Hotkey** | Press **Ctrl+Alt+T** anywhere â†’ speak immediately, no catchphrase. Press **Ctrl+Alt+N** anywhere â†’ show/hide the sticky notes (B2) |
 | **MIC button** | Dashboard â†’ MIC â†’ speak â†’ STOP (push-to-talk; auto-sends, reply is spoken) |
 | **Orb click** | Click the orb â†’ opens the chat |
 
@@ -106,11 +106,24 @@ python brain\vault_manager.py mail_work_app_password     <16-char app password>
 
 Until the keys exist DHONI honestly answers that the inbox is not configured (live-verified). `open gmail` still just opens the browser — only `check/read my mail` goes through IMAP.
 
+## Daily digest + sticky notes (B2, 2026-10-19)
+
+**Silent by design (user decision):** the morning digest never speaks — it writes files and updates the notes; your morning stays quiet.
+
+| Piece | What it does |
+|---|---|
+| **9:30 AM digest** (`DhoniDigest` task → `gateway/run_digest.py` → `brain/digest.py`) | Pulls both accounts (last 2 days), filters promos, writes `D:\dhoni-data\digests\YYYY-MM-DD.md` (briefing + per-account lists), pins **Important today** at the top of each note, appends all new mail to the notes. Idempotent (`.done` marker) |
+| **Boot catch-up** (`DhoniCatchup` task) | If the PC was off/asleep at 9:30, the next boot runs the missed digest (also auto-catches-up via `StartWhenAvailable` on wake) |
+| **Hourly trickle** (`DhoniTrickle` task) | New non-promo mail from the last 24h appended to the notes, deduped, silent |
+| **Sticky notes** (`DhoniSticky` task → `gateway/sticky_window.py`) | Two always-on-top black/gold mini-windows on the right of the desktop: **Personal** (personal Gmail) and **Professional** (work Gmail). **Hidden by default** — **Ctrl+Alt+N** (same switch-style as Ctrl+Alt+T) or voice/text **"show me notes" / "hide notes"** toggles them. Drag to move, auto-refresh every 30s, positions remembered in `D:\dhoni-data\config\sticky.json` |
+
+Mapping is **by account** (user decision): personal → `D:\dhoni-data\notes\personal.md`, work → `D:\dhoni-data\notes\professional.md` (plain markdown — open them any time). Config knob: `D:\dhoni-data\config\digest.json` (`digest_hour`/`digest_minute`, default 9:30). Log: `D:\dhoni-data\logs\digest.log`. All of it stays silent + free-tier; it starts working the moment the B1 vault keys exist.
+
 ## Development
 
 ```powershell
 cd D:\DHONI
-python -m pytest tests/ -q                            # 86 unit tests (B1)
+python -m pytest tests/ -q                            # 98 unit tests (B1+B2)
 python tests/selftest.py                              # 15-question acceptance (live gateway) â€” currently 15/15
 python tests/selftest.py --direct --model qwen2.5:3b  # model benchmark mode
 python brain\cli.py                                   # terminal chat
@@ -169,14 +182,14 @@ powershell -ExecutionPolicy Bypass -File D:\DHONI\setup.ps1 install   # (run as 
 
 ## Next Session â€” Start Here
 
-Updated 2026-10-19 (repo at `main` @ PR #28). Voice, boot, orb + MAHI wake, A1/A2 actions and **B1 live info** are **done**; open items:
+Updated 2026-10-21 (repo at `main` @ PR #28; B2 on branch). Voice, boot, orb + MAHI wake, A1/A2 actions, **B1 live info** and **B2 digest/notes** are **done**; open items:
 
 1. ~~**Orb redesign**~~ **DONE 2026-10-16 (PRs #20â€“#22)**: static-when-idle orb + single wake word **"MAHI"** (all other phrases retired) + "Yes boss! Let's get to work." ack. **Next up (user): task-assignment flow** â€” user speaks tasks after the ack, DHONI executes them.
 2. **Browser + system actions**: give DHONI rights to open a Google tab and other system actions â€” agree the allowed scope with the user first (security), then wire intents/skills.
 3. **Noting part**: store important things DHONI hears + remind later (persistent notes store + scheduled reminders; voice-triggered; will integrate with Gmail per user flow). Identity already claims notes/reminders â€” this makes it true.
 4. **Part B**:
    - ~~**B1 — live info + on-demand mail**~~ **DONE 2026-10-19 (PR #28)**: free cited web search shipped and live-tested (weather/news); inbox-check code shipped — **user step remains**: store both Gmail app passwords with the 4 commands in the [B1 section](#live-web-search--inbox-check-b1-2026-10-19) above, then live-test "read my mail".
-   - **B2 — daily 9:30 AM digest** (next): morning summary + local briefing, important mails marked into the plan, separate **Personal / Professional** sticky notes on desktop, hourly trickle of new mail into notes, boot catch-up if the PC was off overnight.
+   - ~~**B2 — daily 9:30 AM digest + sticky notes**~~ **BUILT 2026-10-21 (branch `feature/b2-daily-digest`)**: silent 9:30 digest (`.done`-idempotent, boot catch-up), hourly trickle, Personal/Professional always-on-top notes (hidden by default; **Ctrl+Alt+N** or voice **"show me notes" / "hide notes"** toggles them). Real mail flows in once the B1 vault keys exist.
 5. **Verify live voice-open**: say "DHONI, you there" â€¦ "open the chat" â†’ dashboard must open (intent path API-tested only).
 6. **Mic tuning if needed**: wake sensitivity (`WAKE_RE` in `listen_daemon.py`), silence thresholds, mic device order (currently 9 â†’ 1 â†’ default); pause background audio before wake tests (TV drowns the mic).
 7. **Part D stays parked** until the exact phrase "enable cloud assist".
