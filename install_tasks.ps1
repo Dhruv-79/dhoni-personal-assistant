@@ -6,6 +6,7 @@ $out = "D:\dhoni-data\logs\install_run.txt"
 Stop-ScheduledTask "DhoniGateway" -ErrorAction SilentlyContinue
 Stop-ScheduledTask "DhoniWatchdog" -ErrorAction SilentlyContinue
 Stop-ScheduledTask "DhoniOrb" -ErrorAction SilentlyContinue
+Stop-ScheduledTask "DhoniSticky" -ErrorAction SilentlyContinue
 Get-CimInstance Win32_Process -Filter "Name='python.exe' or Name='pythonw.exe'" | Where-Object { $_.CommandLine -match "DHONI" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 # close old dashboard/orb app windows (only DHONI app windows - never user's Chrome tabs)
 Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -match "app=http://127.0.0.1:8000" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -54,6 +55,28 @@ $lAction = New-ScheduledTaskAction -Execute $Pythonw -Argument "`"D:\DHONI\gatew
 Register-ScheduledTask -TaskName "DhoniListen" -Action $lAction -Trigger $userTrig -Settings $oSettings -Force -ErrorAction Continue | Out-Null
 "registered DhoniListen" | Out-File $out -Append
 
+# --- Sticky notes task (logon; pythonw; Personal/Professional mini-windows) ---
+$stAction = New-ScheduledTaskAction -Execute $Pythonw -Argument "`"D:\DHONI\gateway\sticky_window.py`""
+Register-ScheduledTask -TaskName "DhoniSticky" -Action $stAction -Trigger $userTrig -Settings $oSettings -Force -ErrorAction Continue | Out-Null
+"registered DhoniSticky" | Out-File $out -Append
+
+# --- B2 digest (daily 09:30, SYSTEM; SILENT: file + notes only; StartWhenAvailable catches sleep) ---
+$digAction = New-ScheduledTaskAction -Execute $Pythonw -Argument "`"D:\DHONI\gateway\run_digest.py`""
+$digTrig = New-ScheduledTaskTrigger -Daily -At "09:30"
+Register-ScheduledTask -TaskName "DhoniDigest" -Action $digAction -Trigger $digTrig -Principal $sysPrincipal -Settings $settings -Force -ErrorAction Continue | Out-Null
+"registered DhoniDigest" | Out-File $out -Append
+
+# --- B2 boot catch-up (startup, SYSTEM; runs the same runner - no-op unless 09:30 was missed) ---
+Register-ScheduledTask -TaskName "DhoniCatchup" -Action $digAction -Trigger $gTrig -Principal $sysPrincipal -Settings $settings -Force -ErrorAction Continue | Out-Null
+"registered DhoniCatchup" | Out-File $out -Append
+
+# --- B2 hourly trickle (SYSTEM; new mail -> sticky notes, silent, deduped) ---
+$trAction = New-ScheduledTaskAction -Execute $Pythonw -Argument "`"D:\DHONI\gateway\run_trickle.py`""
+$trTrig = New-ScheduledTaskTrigger -Daily -At "00:05"
+$trTrig.Repetition = (New-ScheduledTaskRepetition -Interval (New-TimeSpan -Hours 1) -Duration (New-TimeSpan -Days 1))
+Register-ScheduledTask -TaskName "DhoniTrickle" -Action $trAction -Trigger $trTrig -Principal $sysPrincipal -Settings $settings -Force -ErrorAction Continue | Out-Null
+"registered DhoniTrickle" | Out-File $out -Append
+
 # --- Capture task (on-demand, no trigger; runs in the user session for screenshots) ---
 $cAction = New-ScheduledTaskAction -Execute $Python -Argument "`"D:\DHONI\gateway\capture_screen.py`""
 Register-ScheduledTask -TaskName "DhoniCapture" -Action $cAction -Force -ErrorAction Continue | Out-Null
@@ -72,6 +95,7 @@ Start-ScheduledTask "DhoniGateway" -ErrorAction Continue
 Start-ScheduledTask "DhoniOrb" -ErrorAction SilentlyContinue
 Start-ScheduledTask "DhoniSpeak" -ErrorAction SilentlyContinue
 Start-ScheduledTask "DhoniListen" -ErrorAction SilentlyContinue
+Start-ScheduledTask "DhoniSticky" -ErrorAction SilentlyContinue
 
 Start-Sleep -Seconds 10
 
@@ -80,7 +104,7 @@ $wi = Get-ScheduledTaskInfo -TaskName "DhoniWatchdog"
 "gw: lastresult=$($gi.LastTaskResult) state=$((Get-ScheduledTask -TaskName DhoniGateway).State)" | Out-File $out -Append
 "wd: lastresult=$($wi.LastTaskResult) state=$((Get-ScheduledTask -TaskName DhoniWatchdog).State)" | Out-File $out -Append
 # truthful per-task check (a failed Register-ScheduledTask above must not go unnoticed)
-foreach ($t in @("DhoniGateway","DhoniWatchdog","DhoniDashboard","DhoniOrb","DhoniSpeak","DhoniListen","DhoniCapture","DhoniAction")) {
+foreach ($t in @("DhoniGateway","DhoniWatchdog","DhoniDashboard","DhoniOrb","DhoniSpeak","DhoniListen","DhoniCapture","DhoniAction","DhoniSticky","DhoniDigest","DhoniCatchup","DhoniTrickle")) {
     $st = try { (Get-ScheduledTask -TaskName $t -ErrorAction Stop).State.ToString() } catch { "MISSING" }
     "task $t = $st" | Out-File $out -Append
 }

@@ -45,6 +45,31 @@ class TestActionRouter(unittest.TestCase):
         self.assertIsNone(route_intent("tell me a joke", use_llm=False))
         self.assertIsNone(route_intent("open question about life", use_llm=False))
 
+    def test_notes_show_variants(self):
+        for q in ("show me notes", "show my notes", "open the sticky notes",
+                  "bring up my notes", "display notes"):
+            hit = route_intent(q, use_llm=False)
+            self.assertIsNotNone(hit, q)
+            self.assertEqual(hit["action"], "notes.show", q)
+
+    def test_notes_hide_variants(self):
+        for q in ("hide notes", "close my notes", "dismiss the sticky notes",
+                  "put away notes", "remove my notes"):
+            hit = route_intent(q, use_llm=False)
+            self.assertIsNotNone(hit, q)
+            self.assertEqual(hit["action"], "notes.hide", q)
+
+    def test_notes_beat_file_delete(self):
+        # "remove notes" must never become files.delete
+        hit = route_intent("remove notes", use_llm=False)
+        self.assertEqual(hit["action"], "notes.hide")
+
+    def test_validate_notes_passthrough(self):
+        self.assertEqual(validate({"action": "notes.show", "args": {}})["action"],
+                         "notes.show")
+        self.assertEqual(validate({"action": "notes.hide", "args": {}})["action"],
+                         "notes.hide")
+
     def test_validate_rejects_bad_urls(self):
         self.assertIsNone(validate({"action": "browser.open",
                                     "args": {"site": "evil", "url": "https://evil.example"}}))

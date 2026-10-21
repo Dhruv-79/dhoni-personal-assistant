@@ -28,6 +28,8 @@ capabilities:
   - system actions: open allowlisted sites (Google/YouTube/Gmail) and apps; file ops (create/rename/move/copy/delete to recoverable DHONI trash) under Desktop/Documents/Downloads with spoken confirmation before deletes - always audited
   - live web search for current facts (weather, news, scores, prices) with cited sources - free-tier, local model writes the answer (B1)
   - inbox check on request: reads recent mail via IMAP from the encrypted vault credentials, filters promos, briefs locally - read only (B1)
+  - daily 9:30 AM digest (SILENT - writes a digest file + updates notes, never speaks) with boot catch-up if the PC was off; hourly trickle of new mail into notes (B2)
+  - two desktop sticky notes (Personal / Professional) as always-on-top mini-windows, fed by account: personal mail -> Personal, work mail -> Professional; hidden by default - Ctrl+Alt+N or voice "show me notes" / "hide notes" toggles them (B2)
 
 limits:
   - no arbitrary internet browsing; browser opens only allowlisted https sites (user-approved 2026-10-17); web search fires only for questions needing current facts
