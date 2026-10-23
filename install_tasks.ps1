@@ -72,10 +72,8 @@ Register-ScheduledTask -TaskName "DhoniCatchup" -Action $digAction -Trigger $gTr
 
 # --- B2 hourly trickle (SYSTEM; new mail -> sticky notes, silent, deduped) ---
 $trAction = New-ScheduledTaskAction -Execute $Pythonw -Argument "`"D:\DHONI\gateway\run_trickle.py`""
-$trTrig = New-ScheduledTaskTrigger -Daily -At "00:05"
-# hourly repetition via the CIM pattern (New-ScheduledTaskRepetition does not exist)
-$trTrig.Repetition.Interval = "PT1H"
-$trTrig.Repetition.Duration = "P1D"
+# -Once + -RepetitionInterval = fires 00:05 then every hour all day (PS 5.1-safe)
+$trTrig = New-ScheduledTaskTrigger -Once -At "00:05" -RepetitionInterval (New-TimeSpan -Hours 1)
 Register-ScheduledTask -TaskName "DhoniTrickle" -Action $trAction -Trigger $trTrig -Principal $sysPrincipal -Settings $settings -Force -ErrorAction Continue | Out-Null
 "registered DhoniTrickle" | Out-File $out -Append
 
