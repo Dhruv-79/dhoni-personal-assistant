@@ -2,8 +2,9 @@
 
 Personal (right-top) and Professional (right-below) render the markdown notes
 in D:\\dhoni-data\\notes\\ (written by the 9:30 digest and hourly trickle).
-Auto-refresh on file mtime; drag by title or body; positions remembered in
-D:\\dhoni-data\\config\\sticky.json. Black/gold like the HUD.
+EDITABLE (type directly, autosaves back to the .md after 1s idle), RESIZABLE
+(QSizeGrip bottom-right, size remembered), drag by the title bar area.
+Auto-refresh on file mtime - skipped while you are editing (focus guard).
 
 HIDDEN by default - Ctrl+Alt+N (same RegisterHotKey pattern as the talk
 switch Ctrl+Alt+T) or the voice command "show me notes" / "hide notes"
@@ -14,11 +15,9 @@ Runs as the DhoniSticky scheduled task (logon, pythonw, no console).
 Logs to D:\\dhoni-data\\logs\\sticky.log; quit-flag sticky_quit.flag = clean
 exit (watchdog/task must not relaunch).
 """
-import html
 import json
 import os
 import sys
-import time
 
 LOG_PATH = r"D:\dhoni-data\logs\sticky.log"
 CFG_PATH = r"D:\dhoni-data\config\sticky.json"
@@ -29,7 +28,9 @@ NOTE_DIR = r"D:\dhoni-data\notes"
 REFRESH_MS = 30_000
 POLL_MS = 2_000
 HOTKEY_POLL_MS = 150
-W, H = 300, 240
+SAVE_DEBOUNCE_MS = 1_000
+W0, H0 = 320, 260          # default size
+W_MIN, H_MIN = 220, 160    # resize floor
 NOTES_HOTKEY_ID = 0xD11  # Ctrl+Alt+N (talk switch owns 0xD10)
 
 NOTES = [  # (stem, title, accent)
@@ -38,7 +39,8 @@ NOTES = [  # (stem, title, accent)
 ]
 DEFAULT_TEXT = ("No mail yet, boss.\n\nOnce the Gmail vault keys exist "
                 "(README B1), the 9:30 digest and hourly trickle fill "
-                "this note automatically.")
+                "this note automatically.\n\nYou can type here - edits "
+                "save automatically.")
 
 
 def _init_log():
@@ -86,34 +88,13 @@ def save_cfg(cfg):
         pass
 
 
-def md_to_html(text):
-    """Minimal markdown (headings + bullets) -> safe HTML for the note body."""
-    out = []
-    for line in (text or "").splitlines():
-        s = line.rstrip()
-        if not s.strip():
-            out.append("<div style='height:6px'></div>")
-        elif s.startswith("# "):
-            out.append(f"<h2 style='margin:4px 0 6px'>{html.escape(s[2:])}</h2>")
-        elif s.startswith("## "):
-            out.append(f"<h3 style='margin:8px 0 4px;color:#e6c86e'>"
-                       f"{html.escape(s[3:])}</h3>")
-        elif s.startswith("- "):
-            out.append(f"<div style='margin:2px 0 2px 10px'>"
-                       f"&#8226; {html.escape(s[2:])}</div>")
-        elif s.startswith("_") and s.endswith("_") and len(s) > 2:
-            out.append(f"<i style='color:#8a8676'>{html.escape(s[1:-1])}</i>")
-        else:
-            out.append(f"<div>{html.escape(s)}</div>")
-    return (f"<body style='background:#101018;color:#d8d4c8;"
-            f"font-family:Segoe UI,sans-serif;font-size:11px'>"
-            + "".join(out) + "</body>")
+def note_path(stem):
+    return os.path.join(NOTE_DIR, f"{stem}.md")
 
 
 def note_text(stem):
-    p = os.path.join(NOTE_DIR, f"{stem}.md")
     try:
-        with open(p, "r", encoding="utf-8") as f:
+        with open(note_path(stem), "r", encoding="utf-8") as f:
             t = f.read().strip()
         return t or DEFAULT_TEXT
     except Exception:
@@ -122,51 +103,54 @@ def note_text(stem):
 
 def note_mtime(stem):
     try:
-        return os.path.getmtime(os.path.join(NOTE_DIR, f"{stem}.md"))
+        return os.path.getmtime(note_path(stem))
     except Exception:
         return 0.0
 
 
-from PySide6.QtCore import Qt, QTimer, QPoint  # noqa: E402
+def note_save(stem, text):
+    try:
+        os.makedirs(NOTE_DIR, exist_ok=True)
+        with open(note_path(stem), "w", encoding="utf-8") as f:
+            f.write(text.rstrip() + "\n")
+        return True
+    except Exception as e:
+        print(f"[sticky:{stem}] save failed: {e}")
+        return False
+
+
+from PySide6.QtCore import Qt, QTimer, QPoint, QObject, QEvent  # noqa: E402
 from PySide6.QtGui import QGuiApplication  # noqa: E402
-from PySide6.QtWidgets import (QApplication, QFrame, QLabel, QTextBrowser,  # noqa: E402
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QFrame, QLabel, QTextEdit,  # noqa: E402
+                               QVBoxLayout, QWidget, QSizeGrip)
 
 
-class DragBody(QTextBrowser):
-    """Read-only body that drags its top-level window instead of selecting."""
+class _DragFilter(QObject):
+    """Title-bar drag: press/move on the header moves the whole window."""
 
-    def __init__(self, win):
-        super().__init__()
+    def __init__(self, win, label):
+        super().__init__(label)
         self._win = win
+        self._label = label
 
-    def mousePressEvent(self, e):
-        if e.button() == Qt.MouseButton.LeftButton:
-            self._win._begin_drag(e.globalPosition().toPoint())
-            e.accept()
-            return
-        super().mousePressEvent(e)
-
-    def mouseMoveEvent(self, e):
-        if self._win._dragging:
-            self._win._move_drag(e.globalPosition().toPoint())
-            e.accept()
-            return
-        super().mouseMoveEvent(e)
-
-    def mouseReleaseEvent(self, e):
-        if self._win._dragging:
+    def eventFilter(self, obj, ev):
+        t = ev.type()
+        if t == QEvent.Type.MouseButtonPress and ev.button() == Qt.MouseButton.LeftButton:
+            self._win._begin_drag(ev.globalPosition().toPoint())
+            return True
+        if t == QEvent.Type.MouseMove and self._win._dragging:
+            self._win._move_drag(ev.globalPosition().toPoint())
+            return True
+        if t == QEvent.Type.MouseButtonRelease and self._win._dragging:
             self._win._end_drag()
-            e.accept()
-            return
-        super().mouseReleaseEvent(e)
+            return True
+        return False
 
 
 class NoteWindow(QFrame):
     def __init__(self, stem, title, accent, cfg):
         super().__init__(None, Qt.WindowType.FramelessWindowHint
-                         | Qt.WindowType.WindowStaysOnTopHint
-                         | Qt.WindowType.Tool)
+                         | Qt.WindowType.WindowStaysOnTopHint)
         self.stem = stem
         self.cfg_root = cfg
         self.ncfg = (cfg.get(stem) or {})
@@ -174,8 +158,9 @@ class NoteWindow(QFrame):
         self._dragging = False
         self._drag_off = QPoint()
         self._mtime = 0.0
+        self._dirty = False
         self.setWindowTitle(f"DHONI {title}")
-        self.setFixedSize(W, H)
+        self.setMinimumSize(W_MIN, H_MIN)
         self.setStyleSheet(
             f"QFrame {{ background:#101018; border:1px solid {accent};"
             f"border-radius:8px; }}")
@@ -183,34 +168,76 @@ class NoteWindow(QFrame):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 6, 8, 8)
         lay.setSpacing(4)
-        head = QLabel(f"  {title}")
+        head = QLabel(f"  {title}   (drag to move)")
         head.setStyleSheet(
             f"color:{accent}; font-weight:600; font-size:11px;"
-            f"letter-spacing:2px; background:transparent; border:none;")
+            f"letter-spacing:2px; background:transparent; border:none;"
+            f"padding:2px 0;")
+        head.setCursor(Qt.CursorShape.OpenHandCursor)
         lay.addWidget(head)
-        self.body = DragBody(self)
-        self.body.setOpenLinks(False)
-        self.body.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._drag_filter = _DragFilter(self, head)
+        head.installEventFilter(self._drag_filter)
+
+        self.body = QTextEdit()
+        self.body.setAcceptRichText(False)
+        self.body.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
+        self.body.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.body.setStyleSheet(
-            "QTextBrowser { background:transparent; border:none; color:#d8d4c8;"
-            " font-size:11px; selection-background-color:#c9a227; }")
+            "QTextEdit { background:transparent; border:none; color:#d8d4c8;"
+            " font-size:12px; selection-background-color:#c9a227; }")
         lay.addWidget(self.body, 1)
-        self.refresh()
+
+        grip = QSizeGrip(self)
+        grip.setStyleSheet("background:transparent;")
+        lay.addWidget(grip, 0, Qt.AlignmentFlag.AlignRight)
+
+        # load content + wire autosave (debounced)
+        self.body.setPlainText(note_text(self.stem))
+        self._mtime = note_mtime(self.stem)
+        self.body.textChanged.connect(self._on_edited)
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(SAVE_DEBOUNCE_MS)
+        self._save_timer.timeout.connect(self._flush_save)
+        self._geom_timer = QTimer(self)
+        self._geom_timer.setSingleShot(True)
+        self._geom_timer.setInterval(400)
+        self._geom_timer.timeout.connect(self._save_geom)
 
         # place / restore, clamped on-screen
         scr = QGuiApplication.primaryScreen().availableGeometry()
-        x = int(self.ncfg.get("x", scr.x() + scr.width() - W - 24))
+        w = int(self.ncfg.get("w", W0))
+        h = int(self.ncfg.get("h", H0))
+        x = int(self.ncfg.get("x", scr.x() + scr.width() - w - 24))
         y = int(self.ncfg.get("y", scr.y() + 24 + NOTES.index(
-            (stem, title, accent)) * (H + 12)))
-        self.move(max(scr.x(), min(x, scr.x() + scr.width() - W)),
-                  max(scr.y(), min(y, scr.y() + scr.height() - H)))
+            (stem, title, accent)) * (h + 12)))
+        self.resize(max(W_MIN, w), max(H_MIN, h))
+        self.move(max(scr.x(), min(x, scr.x() + scr.width() - self.width())),
+                  max(scr.y(), min(y, scr.y() + scr.height() - self.height())))
 
+    # ---- edit / save ----
+    def _on_edited(self):
+        self._dirty = True
+        self._save_timer.start()
+
+    def _flush_save(self):
+        if not self._dirty:
+            return
+        text = self.body.toPlainText()
+        if note_save(self.stem, text):
+            self._dirty = False
+            self._mtime = note_mtime(self.stem)
+            print(f"[sticky:{self.stem}] saved edit ({len(text)} chars)")
+
+    # ---- refresh (never clobber in-progress edits) ----
     def refresh(self):
+        if self.body.hasFocus() or self._dirty:
+            return
         m = note_mtime(self.stem)
-        if m == self._mtime and self.body.toHtml():
+        if m == self._mtime:
             return
         self._mtime = m
-        self.body.setHtml(md_to_html(note_text(self.stem)))
+        self.body.setPlainText(note_text(self.stem))
         print(f"[sticky:{self.stem}] refreshed (mtime={m:.0f})")
 
     # ---- drag ----
@@ -227,10 +254,19 @@ class NoteWindow(QFrame):
 
     def _end_drag(self):
         self._dragging = False
+        self._save_geom()
+        print(f"[sticky:{self.stem}] moved to ({self.x()},{self.y()})")
+
+    def _save_geom(self):
         self.ncfg["x"], self.ncfg["y"] = self.x(), self.y()
+        self.ncfg["w"], self.ncfg["h"] = self.width(), self.height()
         self.cfg_root[self.stem] = self.ncfg
         save_cfg(self.cfg_root)
-        print(f"[sticky:{self.stem}] moved to ({self.x()},{self.y()})")
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        if hasattr(self, "_geom_timer"):
+            self._geom_timer.start()
 
 
 def _hotkey_thread(evt):
@@ -348,7 +384,7 @@ def main():
 
     poll.timeout.connect(_poll)
     poll.start(POLL_MS)
-    print(f"[sticky] started ({len(windows)} notes, hidden; "
+    print(f"[sticky] started ({len(windows)} notes, hidden, editable; "
           f"Ctrl+Alt+N or voice to show)")
     rc = app.exec()
     lock.unlock()

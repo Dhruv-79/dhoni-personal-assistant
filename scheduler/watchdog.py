@@ -14,11 +14,14 @@ OLLAMA_LOG = os.path.join(LOG_DIR, "ollama.log")
 GATEWAY_URL = "http://127.0.0.1:8000/"
 OLLAMA_URL = "http://127.0.0.1:11434/api/tags"
 # SYSTEM's LOCALAPPDATA is systemprofile (wrong) - always check the real user path first
+# 2026-10-23: "ollama app.exe" (Wails GUI) fails with "Unable to init instance"
+# after app-state corruption -> prefer the plain CLI `ollama serve` (no mutex, no UI)
 OLLAMA_EXE_CANDIDATES = [
-    r"C:\Users\dell\AppData\Local\Programs\Ollama\ollama app.exe",
+    r"C:\Users\dell\AppData\Local\Programs\Ollama\ollama.exe",
     os.path.join(os.environ.get("LOCALAPPDATA", r"C:\Users\dell\AppData\Local"),
-                 "Programs", "Ollama", "ollama app.exe"),
+                 "Programs", "Ollama", "ollama.exe"),
 ]
+OLLAMA_APP_FALLBACK = r"C:\Users\dell\AppData\Local\Programs\Ollama\ollama app.exe"
 OLLAMA_MODELS = r"D:\ollama\models"
 GATEWAY_SCRIPT = r"D:\DHONI\gateway\api.py"
 GATEWAY_PID = r"D:\dhoni-data\gateway.pid"
@@ -32,6 +35,8 @@ def find_ollama_exe():
     for p in OLLAMA_EXE_CANDIDATES:
         if os.path.exists(p):
             return p
+    if os.path.exists(OLLAMA_APP_FALLBACK):
+        return OLLAMA_APP_FALLBACK
     return None
 
 
@@ -70,8 +75,10 @@ def ensure_ollama():
         return True
     exe = find_ollama_exe()
     if exe:
-        _detached_start([exe], env={"OLLAMA_MODELS": OLLAMA_MODELS}, log_path=OLLAMA_LOG)
-        log_line("watchdog started Ollama (%s)" % exe)
+        # CLI binary takes "serve"; the GUI app takes no args
+        cmd = [exe, "serve"] if exe.lower().endswith("ollama.exe") else [exe]
+        _detached_start(cmd, env={"OLLAMA_MODELS": OLLAMA_MODELS}, log_path=OLLAMA_LOG)
+        log_line("watchdog started Ollama (%s)" % " ".join(cmd))
     else:
         log_line("watchdog: Ollama executable not found; tried: " + "; ".join(OLLAMA_EXE_CANDIDATES))
     return False
