@@ -252,18 +252,37 @@ _STICKY_CMD = r"D:\dhoni-data\logs\sticky_cmd.flag"
 
 
 def _sticky_notes(verb):
-    """B2: tell the sticky daemon to show/hide the note windows (flag file)."""
+    """B2: tell the sticky daemon to show/hide/promote on the board (flag file)."""
     try:
         os.makedirs(os.path.dirname(_STICKY_CMD), exist_ok=True)
         with open(_STICKY_CMD, "w", encoding="utf-8") as f:
             f.write(verb)
         spoken = ("Notes are up, boss." if verb == "show"
-                  else "Notes put away, boss.")
+                  else "Notes put away, boss." if verb == "hide"
+                  else "Marked important, boss.")
         print(f"[sticky] cmd flag -> {verb}")
         return spoken
     except Exception as e:
         print(f"[sticky] cmd flag failed: {e}")
         return "I could not reach the notes, boss."
+
+
+def _handle_notes_intent(intent):
+    """Dispatch board intents: show/hide/important -> sticky flag, add_task -> store."""
+    action = intent["action"]
+    if action == "notes.add_task":
+        text = str((intent.get("args") or {}).get("text") or "").strip()
+        try:
+            sys.path.insert(0, r"D:\DHONI")
+            from brain import notes as notes_store
+            ok = notes_store.add_task(text)
+        except Exception as e:
+            print(f"[notes] add_task failed: {e}")
+            return "I could not save that task, boss."
+        if not ok:
+            return "That task is already on the list, boss."
+        return "Task added, boss."
+    return _sticky_notes(action.split(".")[1])
 
 
 def _voice_intent(text):
@@ -604,9 +623,10 @@ def chat_endpoint(req: ChatRequest, request: Request):
                   f"errors={len(res.get('errors') or [])}")
             return {"response": response, "action": "mail.read",
                     "counts": res.get("counts")}
-        if intent and intent["action"] in ("notes.show", "notes.hide"):
-            # B2: flag file - the sticky daemon polls it every 2s
-            response = _sticky_notes(intent["action"].split(".")[1])
+        if intent and intent["action"] in ("notes.show", "notes.hide",
+                                           "notes.add_task", "notes.important"):
+            # B2/board: flag file (show/hide/important) or direct store write
+            response = _handle_notes_intent(intent)
             chat_history.append({"role": "user", "content": req.prompt})
             chat_history.append({"role": "assistant", "content": response})
             if not gate:
@@ -696,9 +716,11 @@ def action_endpoint(req: ActionRequest):
         return {"matched": True, "action": "mail.read",
                 "counts": res.get("counts"), "ok": res.get("ok"),
                 "response": res.get("spoken") or "I could not check the mail, boss."}
-    if intent["action"] in ("notes.show", "notes.hide"):
-        spoken = _sticky_notes(intent["action"].split(".")[1])
-        return {"matched": True, "action": intent["action"], "args": {},
+    if intent["action"] in ("notes.show", "notes.hide", "notes.add_task",
+                            "notes.important"):
+        spoken = _handle_notes_intent(intent)
+        return {"matched": True, "action": intent["action"],
+                "args": intent.get("args") or {},
                 "source": intent.get("source"), "response": spoken}
     spoken = _ask_or_run(intent)
     return {"matched": True, "action": intent["action"], "args": intent["args"],

@@ -1,19 +1,23 @@
-"""B2 sticky notes - two always-on-top mini-windows (PySide6) on the desktop.
+"""B2 sticky board - one always-on-top window (PySide6) with three panes.
 
-Personal (right-top) and Professional (right-below) render the markdown notes
-in D:\\dhoni-data\\notes\\ (written by the 9:30 digest and hourly trickle).
-EDITABLE (type directly, autosaves back to the .md after 1s idle), RESIZABLE
-(QSizeGrip bottom-right, size remembered), drag by the title bar area.
-Auto-refresh on file mtime - skipped while you are editing (focus guard).
+Layout (user decision 2026-12-10):
+    TASKS TO BE DONE          <- editable, autosaves to notes\\tasks.md
+    PERSONAL | PROFESSIONAL   <- mail notes; double-click a mail line to
+                                 promote it into Tasks ("important")
 
-HIDDEN by default - Ctrl+Alt+N (same RegisterHotKey pattern as the talk
-switch Ctrl+Alt+T) or the voice command "show me notes" / "hide notes"
-(gateway writes sticky_cmd.flag = show|hide|toggle; polled every 2s)
-brings the notes up / puts them away.
+48h expiry: brain.notes.purge_expired() drops untreated ## New mail lines
+older than 48h on load and every refresh cycle.
 
-Runs as the DhoniSticky scheduled task (logon, pythonw, no console).
-Logs to D:\\dhoni-data\\logs\\sticky.log; quit-flag sticky_quit.flag = clean
-exit (watchdog/task must not relaunch).
+HIDDEN by default - Ctrl+Alt+N or voice "show me notes" / "open work" /
+"show my tasks" (gateway writes sticky_cmd.flag = show|hide|toggle|
+important; polled every 2s). Voice "this is important" = promote the line
+under the cursor (or the newest mail line) in the last-focused mail pane.
+
+EDITABLE (type directly, autosaves after 1s idle), RESIZABLE (QSizeGrip),
+drag by the title bar. Refresh on file mtime - skipped while editing.
+
+Runs as the DhoniSticky scheduled task (logon, pythonw). Logs to
+D:\\dhoni-data\\logs\\sticky.log; quit-flag sticky_quit.flag = clean exit.
 """
 import json
 import os
@@ -22,25 +26,34 @@ import sys
 LOG_PATH = r"D:\dhoni-data\logs\sticky.log"
 CFG_PATH = r"D:\dhoni-data\config\sticky.json"
 QUIT_FLAG = r"D:\dhoni-data\logs\sticky_quit.flag"
-CMD_FLAG = r"D:\dhoni-data\logs\sticky_cmd.flag"  # show|hide|toggle (voice)
+CMD_FLAG = r"D:\dhoni-data\logs\sticky_cmd.flag"  # show|hide|toggle|important
 LOCK_PATH = r"D:\dhoni-data\logs\sticky.lock"
 NOTE_DIR = r"D:\dhoni-data\notes"
 REFRESH_MS = 30_000
 POLL_MS = 2_000
 HOTKEY_POLL_MS = 150
 SAVE_DEBOUNCE_MS = 1_000
-W0, H0 = 320, 260          # default size
-W_MIN, H_MIN = 220, 160    # resize floor
+W0, H0 = 460, 560          # default board size
+W_MIN, H_MIN = 280, 220    # resize floor
 NOTES_HOTKEY_ID = 0xD11  # Ctrl+Alt+N (talk switch owns 0xD10)
 
-NOTES = [  # (stem, title, accent)
+# pane stems: tasks (top), then mail side-by-side
+TASKS_STEM = "tasks"
+MAIL_PANES = [  # (stem, title, accent)
     ("personal", "PERSONAL", "#c9a227"),
     ("professional", "PROFESSIONAL", "#7aa2f7"),
 ]
-DEFAULT_TEXT = ("No mail yet, boss.\n\nOnce the Gmail vault keys exist "
+TASKS_TITLE, TASKS_ACCENT = "TASKS TO BE DONE", "#c9a227"
+
+DEFAULT_TASKS = (
+    "Type tasks here - they save automatically.\n"
+    'From chat: say "remind me to ..." or "add task ..." and it lands here.\n'
+    "Double-click a mail line below to move it to work."
+)
+DEFAULT_MAIL = ("No mail yet, boss.\n\nOnce the Gmail vault keys exist "
                 "(README B1), the 9:30 digest and hourly trickle fill "
-                "this note automatically.\n\nYou can type here - edits "
-                "save automatically.")
+                "this note automatically.\n\nDouble-click a line to move "
+                "it to Tasks.")
 
 
 def _init_log():
@@ -92,13 +105,13 @@ def note_path(stem):
     return os.path.join(NOTE_DIR, f"{stem}.md")
 
 
-def note_text(stem):
+def note_text(stem, default):
     try:
         with open(note_path(stem), "r", encoding="utf-8") as f:
             t = f.read().strip()
-        return t or DEFAULT_TEXT
+        return t or default
     except Exception:
-        return DEFAULT_TEXT
+        return default
 
 
 def note_mtime(stem):
@@ -119,10 +132,37 @@ def note_save(stem, text):
         return False
 
 
-from PySide6.QtCore import Qt, QTimer, QPoint, QObject, QEvent  # noqa: E402
-from PySide6.QtGui import QGuiApplication  # noqa: E402
+def _purge_expired():
+    """48h mail expiry - delegate to brain.notes (shared with digest)."""
+    try:
+        sys.path.insert(0, r"D:\DHONI")
+        from brain import notes as store
+        n = store.purge_expired(base=NOTE_DIR)
+        if n:
+            print(f"[sticky] purged {n} expired mail line(s) (>48h)")
+        return n
+    except Exception as e:
+        print(f"[sticky] purge failed: {e}")
+        return 0
+
+
+def _promote(stem, line):
+    """Move a mail line into Tasks (double-click / voice important)."""
+    try:
+        sys.path.insert(0, r"D:\DHONI")
+        from brain import notes as store
+        ok = store.promote_from_note(stem, line, base=NOTE_DIR)
+        print(f"[sticky] promote from {stem}: ok={ok} line={line[:60]!r}")
+        return ok
+    except Exception as e:
+        print(f"[sticky] promote failed: {e}")
+        return False
+
+
+from PySide6.QtCore import Qt, QTimer, QPoint, QObject, QEvent, Signal  # noqa: E402
+from PySide6.QtGui import QGuiApplication, QTextCursor  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QFrame, QLabel, QTextEdit,  # noqa: E402
-                               QVBoxLayout, QWidget, QSizeGrip)
+                               QVBoxLayout, QHBoxLayout, QWidget, QSizeGrip)
 
 
 class _DragFilter(QObject):
@@ -147,30 +187,50 @@ class _DragFilter(QObject):
         return False
 
 
-class NoteWindow(QFrame):
-    def __init__(self, stem, title, accent, cfg):
+class MailEdit(QTextEdit):
+    """Mail pane: double-click a line -> promote it to Tasks."""
+    line_promoted = Signal(str, str)  # (stem, line)
+
+    def __init__(self, stem, parent=None):
+        super().__init__(parent)
+        self.stem = stem
+
+    def mouseDoubleClickEvent(self, ev):
+        cursor = self.cursorForPosition(ev.pos())
+        cursor.select(QTextCursor.SelectionType.LineUnderCursor)
+        line = cursor.selectedText()
+        if line.strip().startswith("-"):
+            self.line_promoted.emit(self.stem, line)
+            return  # swallow: promotion replaces content via refresh
+        super().mouseDoubleClickEvent(ev)
+
+
+class BoardWindow(QFrame):
+    def __init__(self, cfg):
         super().__init__(None, Qt.WindowType.FramelessWindowHint
                          | Qt.WindowType.WindowStaysOnTopHint)
-        self.stem = stem
         self.cfg_root = cfg
-        self.ncfg = (cfg.get(stem) or {})
-        self.accent = accent
+        self.bcfg = cfg.get("board") or {}
         self._dragging = False
         self._drag_off = QPoint()
-        self._mtime = 0.0
-        self._dirty = False
-        self.setWindowTitle(f"DHONI {title}")
+        self._dirty = {TASKS_STEM: False,
+                       **{s: False for s, _, _ in MAIL_PANES}}
+        self._mtimes = {TASKS_STEM: 0.0,
+                        **{s: 0.0 for s, _, _ in MAIL_PANES}}
+        self._focus_stem = "personal"   # last-focused mail pane (voice important)
+        self.setWindowTitle("DHONI Board")
         self.setMinimumSize(W_MIN, H_MIN)
         self.setStyleSheet(
-            f"QFrame {{ background:#101018; border:1px solid {accent};"
+            f"QFrame {{ background:#101018; border:1px solid {TASKS_ACCENT};"
             f"border-radius:8px; }}")
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 6, 8, 8)
         lay.setSpacing(4)
-        head = QLabel(f"  {title}   (drag to move)")
+
+        head = QLabel("  DHONI BOARD   (drag to move)")
         head.setStyleSheet(
-            f"color:{accent}; font-weight:600; font-size:11px;"
+            f"color:{TASKS_ACCENT}; font-weight:600; font-size:11px;"
             f"letter-spacing:2px; background:transparent; border:none;"
             f"padding:2px 0;")
         head.setCursor(Qt.CursorShape.OpenHandCursor)
@@ -178,67 +238,154 @@ class NoteWindow(QFrame):
         self._drag_filter = _DragFilter(self, head)
         head.installEventFilter(self._drag_filter)
 
-        self.body = QTextEdit()
-        self.body.setAcceptRichText(False)
-        self.body.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
-        self.body.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.body.setStyleSheet(
-            "QTextEdit { background:transparent; border:none; color:#d8d4c8;"
-            " font-size:12px; selection-background-color:#c9a227; }")
-        lay.addWidget(self.body, 1)
+        # ---- Tasks pane (top, full width) ----
+        tlabel = QLabel(TASKS_TITLE)
+        tlabel.setStyleSheet(
+            f"color:{TASKS_ACCENT}; font-weight:600; font-size:10px;"
+            f"letter-spacing:1px; background:transparent; border:none;")
+        lay.addWidget(tlabel)
+        self.tasks = QTextEdit()
+        self._wire_edit(self.tasks, TASKS_STEM, DEFAULT_TASKS)
+        lay.addWidget(self.tasks, 3)
+
+        # ---- Mail panes (bottom, side-by-side) ----
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.mail_edits = {}
+        for stem, title, accent in MAIL_PANES:
+            col = QVBoxLayout()
+            col.setSpacing(2)
+            ml = QLabel(title)
+            ml.setStyleSheet(
+                f"color:{accent}; font-weight:600; font-size:10px;"
+                f"letter-spacing:1px; background:transparent; border:none;")
+            col.addWidget(ml)
+            edit = MailEdit(stem)
+            edit.installEventFilter(self)  # track focus for voice important
+            edit.line_promoted.connect(self._on_promote)
+            self._wire_edit(edit, stem, DEFAULT_MAIL)
+            self.mail_edits[stem] = edit
+            col.addWidget(edit, 1)
+            row.addLayout(col, 1)
+        lay.addLayout(row, 2)
 
         grip = QSizeGrip(self)
         grip.setStyleSheet("background:transparent;")
         lay.addWidget(grip, 0, Qt.AlignmentFlag.AlignRight)
 
-        # load content + wire autosave (debounced)
-        self.body.setPlainText(note_text(self.stem))
-        self._mtime = note_mtime(self.stem)
-        self.body.textChanged.connect(self._on_edited)
+        # load content + wire autosave (debounced, per pane)
+        self._load_all()
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(SAVE_DEBOUNCE_MS)
         self._save_timer.timeout.connect(self._flush_save)
         self._geom_timer = QTimer(self)
         self._geom_timer.setSingleShot(True)
-        self._geom_timer.setInterval(400)
+        self._geom_timer.interval = 400
         self._geom_timer.timeout.connect(self._save_geom)
 
         # place / restore, clamped on-screen
         scr = QGuiApplication.primaryScreen().availableGeometry()
-        w = int(self.ncfg.get("w", W0))
-        h = int(self.ncfg.get("h", H0))
-        x = int(self.ncfg.get("x", scr.x() + scr.width() - w - 24))
-        y = int(self.ncfg.get("y", scr.y() + 24 + NOTES.index(
-            (stem, title, accent)) * (h + 12)))
+        w = int(self.bcfg.get("w", W0))
+        h = int(self.bcfg.get("h", H0))
+        x = int(self.bcfg.get("x", scr.x() + scr.width() - w - 24))
+        y = int(self.bcfg.get("y", scr.y() + 24))
         self.resize(max(W_MIN, w), max(H_MIN, h))
         self.move(max(scr.x(), min(x, scr.x() + scr.width() - self.width())),
                   max(scr.y(), min(y, scr.y() + scr.height() - self.height())))
 
+    def _wire_edit(self, edit, stem, default):
+        edit.setAcceptRichText(False)
+        edit.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
+        edit.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        edit.setStyleSheet(
+            "QTextEdit { background:transparent; border:none; color:#d8d4c8;"
+            " font-size:12px; selection-background-color:#c9a227; }")
+        edit.setPlainText(note_text(stem, default))
+        self._mtimes[stem] = note_mtime(stem)
+        edit.textChanged.connect(lambda s=stem: self._on_edited(s))
+
+    # ---- focus tracking (voice 'this is important' target) ----
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Type.FocusIn:
+            for stem, edit in self.mail_edits.items():
+                if obj is edit:
+                    self._focus_stem = stem
+                    break
+        return super().eventFilter(obj, ev)
+
+    def _edit_for(self, stem):
+        return self.tasks if stem == TASKS_STEM else self.mail_edits[stem]
+
+    def _default_for(self, stem):
+        return DEFAULT_TASKS if stem == TASKS_STEM else DEFAULT_MAIL
+
+    def _load_all(self):
+        for stem in [TASKS_STEM] + [s for s, _, _ in MAIL_PANES]:
+            edit = self._edit_for(stem)
+            if edit.hasFocus() or self._dirty[stem]:
+                continue
+            m = note_mtime(stem)
+            if m == self._mtimes[stem]:
+                continue
+            self._mtimes[stem] = m
+            edit.setPlainText(note_text(stem, self._default_for(stem)))
+
     # ---- edit / save ----
-    def _on_edited(self):
-        self._dirty = True
+    def _on_edited(self, stem):
+        self._dirty[stem] = True
         self._save_timer.start()
 
     def _flush_save(self):
-        if not self._dirty:
-            return
-        text = self.body.toPlainText()
-        if note_save(self.stem, text):
-            self._dirty = False
-            self._mtime = note_mtime(self.stem)
-            print(f"[sticky:{self.stem}] saved edit ({len(text)} chars)")
+        for stem in [TASKS_STEM] + [s for s, _, _ in MAIL_PANES]:
+            if not self._dirty[stem]:
+                continue
+            edit = self._edit_for(stem)
+            text = edit.toPlainText()
+            if note_save(stem, text):
+                self._dirty[stem] = False
+                self._mtimes[stem] = note_mtime(stem)
+                print(f"[sticky:{stem}] saved edit ({len(text)} chars)")
+
+    # ---- promote (double-click / voice important) ----
+    def _on_promote(self, stem, line):
+        # flush pending edits first so the file matches what we promote from
+        if self._dirty.get(stem):
+            edit = self._edit_for(stem)
+            if note_save(stem, edit.toPlainText()):
+                self._dirty[stem] = False
+                self._mtimes[stem] = note_mtime(stem)
+        if _promote(stem, line):
+            self._load_all()   # mtime changed on tasks + source note
+            print(f"[sticky] moved to Tasks: {line[:70]!r}")
+
+    def promote_voice(self):
+        """Voice 'this is important': cursor line, else newest mail line."""
+        stem = self._focus_stem
+        edit = self.mail_edits[stem]
+        cursor = edit.textCursor()
+        if cursor.hasSelection():
+            line = cursor.selectedText().splitlines()[0]
+        else:
+            cursor.select(QTextCursor.SelectionType.LineUnderCursor)
+            line = cursor.selectedText()
+        if not line.strip().startswith("-"):
+            line = ""
+            for l in edit.toPlainText().splitlines():
+                if l.strip().startswith("- [") or (
+                        l.strip().startswith("- ") and "[" in l):
+                    line = l
+                    break
+        if line and line.strip().startswith("-"):
+            self._on_promote(stem, line)
+            return True
+        print(f"[sticky] important: no mail line found in {stem}")
+        return False
 
     # ---- refresh (never clobber in-progress edits) ----
     def refresh(self):
-        if self.body.hasFocus() or self._dirty:
-            return
-        m = note_mtime(self.stem)
-        if m == self._mtime:
-            return
-        self._mtime = m
-        self.body.setPlainText(note_text(self.stem))
-        print(f"[sticky:{self.stem}] refreshed (mtime={m:.0f})")
+        _purge_expired()
+        self._load_all()
 
     # ---- drag ----
     def _begin_drag(self, gp):
@@ -255,12 +402,12 @@ class NoteWindow(QFrame):
     def _end_drag(self):
         self._dragging = False
         self._save_geom()
-        print(f"[sticky:{self.stem}] moved to ({self.x()},{self.y()})")
+        print(f"[sticky] moved to ({self.x()},{self.y()})")
 
     def _save_geom(self):
-        self.ncfg["x"], self.ncfg["y"] = self.x(), self.y()
-        self.ncfg["w"], self.ncfg["h"] = self.width(), self.height()
-        self.cfg_root[self.stem] = self.ncfg
+        self.bcfg["x"], self.bcfg["y"] = self.x(), self.y()
+        self.bcfg["w"], self.bcfg["h"] = self.width(), self.height()
+        self.cfg_root["board"] = self.bcfg
         save_cfg(self.cfg_root)
 
     def resizeEvent(self, ev):
@@ -270,10 +417,7 @@ class NoteWindow(QFrame):
 
 
 def _hotkey_thread(evt):
-    """Ctrl+Alt+N -> evt: toggle note visibility (RegisterHotKey, no deps).
-
-    Same pattern as the talk switch Ctrl+Alt+T in listen_daemon.py.
-    """
+    """Ctrl+Alt+N -> evt: toggle board visibility (RegisterHotKey, no deps)."""
     import ctypes
     from ctypes import wintypes
     user32 = ctypes.windll.user32
@@ -283,7 +427,7 @@ def _hotkey_thread(evt):
                                  ord("N")):
         print("[sticky] hotkey Ctrl+Alt+N FAILED to register (taken?)")
         return
-    print("[sticky] hotkey armed: Ctrl+Alt+N = show/hide notes")
+    print("[sticky] hotkey armed: Ctrl+Alt+N = show/hide board")
     msg = wintypes.MSG()
     try:
         while True:
@@ -315,11 +459,11 @@ def main():
         pass
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(True)
+    _purge_expired()
     cfg = load_cfg()
-    windows = [NoteWindow(stem, title, accent, cfg)
-               for stem, title, accent in NOTES]
+    board = BoardWindow(cfg)
 
-    # hidden until Ctrl+Alt+N or "show me notes" (voice) brings them up
+    # hidden until Ctrl+Alt+N or voice brings it up
     import threading
     hotkey_evt = threading.Event()
     threading.Thread(target=_hotkey_thread, args=(hotkey_evt,),
@@ -328,14 +472,14 @@ def main():
 
     def _apply(show):
         visible["on"] = show
-        for w in windows:
-            if show:
-                w.refresh()
-                w.show()
-                w.raise_()
-            else:
-                w.hide()
-        print(f"[sticky] notes {'shown' if show else 'hidden'}")
+        if show:
+            board.refresh()
+            board.show()
+            board.raise_()
+            board.activateWindow()
+        else:
+            board.hide()
+        print(f"[sticky] board {'shown' if show else 'hidden'}")
 
     def _set_visible(on, why):
         if on == visible["on"]:
@@ -344,8 +488,7 @@ def main():
         _apply(on)
 
     refresh = QTimer()
-    refresh.timeout.connect(lambda: [w.refresh() for w in windows]
-                            if visible["on"] else None)
+    refresh.timeout.connect(board.refresh if visible["on"] else (lambda: None))
     refresh.start(REFRESH_MS)
 
     hotkey_check = QTimer()
@@ -377,15 +520,19 @@ def main():
                     _set_visible(True, "voice")
                 elif cmd == "hide":
                     _set_visible(False, "voice")
+                elif cmd == "important":
+                    if not visible["on"]:
+                        _set_visible(True, "voice-important")
+                    board.promote_voice()
                 else:
                     _set_visible(not visible["on"], "voice")
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"[sticky] poll error: {e}")
 
     poll.timeout.connect(_poll)
     poll.start(POLL_MS)
-    print(f"[sticky] started ({len(windows)} notes, hidden, editable; "
-          f"Ctrl+Alt+N or voice to show)")
+    print(f"[sticky] board started (tasks + personal + professional, "
+          f"hidden, editable; Ctrl+Alt+N or voice to show)")
     rc = app.exec()
     lock.unlock()
     print("[sticky] quit")

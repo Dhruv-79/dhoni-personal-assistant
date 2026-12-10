@@ -36,12 +36,27 @@ _MAIL_READ = re.compile(
     re.I)
 
 # B2: sticky-note windows (gateway writes sticky_cmd.flag; sticky daemon polls)
+# also covers the unified board: "open work" / "show my tasks" = show board
 _NOTES_SHOW = re.compile(
     r"\b(?:show|open|display|bring(?:\s+up)?|pull\s+up|reveal)\b[^.?!]{0,20}?"
-    r"\b(?:my\s+)?(?:sticky\s+)?notes?\b", re.I)
+    r"\b(?:my\s+)?(?:sticky\s+)?notes?\b"
+    r"|\b(?:show|open|display|bring(?:\s+up)?|pull\s+up)\b[^.?!]{0,20}?"
+    r"\b(?:my\s+)?(?:work|tasks?|to-?dos?)\b", re.I)
 _NOTES_HIDE = re.compile(
     r"\b(?:hide|close|dismiss|remove|put\s+away|shut)\b[^.?!]{0,20}?"
-    r"\b(?:my\s+)?(?:sticky\s+)?notes?\b", re.I)
+    r"\b(?:my\s+)?(?:sticky\s+)?notes?\b"
+    r"|\b(?:hide|close|dismiss|put\s+away)\b[^.?!]{0,20}?"
+    r"\b(?:my\s+)?(?:work|tasks?|to-?dos?)\b", re.I)
+# chat -> tasks.md ("remind me to X" / "add task X" / "todo: X")
+_TASK_ADD = re.compile(
+    r"\b(?:remind\s+me\s+to|add\s+(?:a\s+)?task(?:\s*:)?|todos?:|to-dos?:|"
+    r"note\s+to\s+self|don'?t\s+forget\s+to)\s*(?P<text>[^.?!]{1,120})",
+    re.I)
+# "this is important" / "move to work" -> promote current mail line to tasks
+_IMPORTANT = re.compile(
+    r"\b(?:this\s+is\s+important|mark\s+(?:it\s+|this\s+)?as\s+important|"
+    r"move\s+(?:it\s+|this\s+)?to\s+work|add\s+(?:it\s+|this\s+)?to\s+tasks?)\b",
+    re.I)
 
 _OPEN_SITE = re.compile(
     r"\b(?:open|launch|start|show|bring up|pull up|fire up)\b[^.?!]{0,40}?"
@@ -118,6 +133,15 @@ def _regex_route(text):
         return {"action": "notes.hide", "args": {}, "source": "regex"}
     if _NOTES_SHOW.search(t):
         return {"action": "notes.show", "args": {}, "source": "regex"}
+    # board: chat -> tasks.md, and promote mail line to work (also before
+    # file ops: "move to work" must not become files.move)
+    m = _TASK_ADD.search(t)
+    if m:
+        return {"action": "notes.add_task",
+                "args": {"text": m.group("text").strip()},
+                "source": "regex"}
+    if _IMPORTANT.search(t):
+        return {"action": "notes.important", "args": {}, "source": "regex"}
     # both orders ("named X on desktop" / "on desktop named X"); prefer the
     # match that actually captured a name over the nameless fallback
     names = []
@@ -175,6 +199,8 @@ _LLM_SYSTEM = (
     '{"action":"mail.read","args":{}} '
     '{"action":"notes.show","args":{}} '
     '{"action":"notes.hide","args":{}} '
+    '{"action":"notes.add_task","args":{"text":"<task text>"}} '
+    '{"action":"notes.important","args":{}} '
     'If the command is not one of these, or you are unsure, reply {"action": null}.'
 )
 
@@ -245,8 +271,14 @@ def validate(intent):
                 "source": intent.get("source")}
     if a == "mail.read":
         return {"action": a, "args": {}, "source": intent.get("source")}
-    if a in ("notes.show", "notes.hide"):
+    if a in ("notes.show", "notes.hide", "notes.important"):
         return {"action": a, "args": {}, "source": intent.get("source")}
+    if a == "notes.add_task":
+        text = str(args.get("text") or "").strip()
+        if not text:
+            return None
+        return {"action": a, "args": {"text": text},
+                "source": intent.get("source")}
     return None
 
 

@@ -69,6 +69,47 @@ class TestActionRouter(unittest.TestCase):
                          "notes.show")
         self.assertEqual(validate({"action": "notes.hide", "args": {}})["action"],
                          "notes.hide")
+        self.assertEqual(validate({"action": "notes.important", "args": {}})["action"],
+                         "notes.important")
+
+    def test_board_show_phrases(self):
+        for q in ("open work", "show my tasks", "show the tasks",
+                  "open my todo list", "bring up work"):
+            hit = route_intent(q, use_llm=False)
+            self.assertIsNotNone(hit, q)
+            self.assertEqual(hit["action"], "notes.show", q)
+
+    def test_add_task_phrases(self):
+        for q, expect in (
+                ("remind me to call mom", "call mom"),
+                ("add task buy milk", "buy milk"),
+                ("todo: file taxes", "file taxes"),
+                ("don't forget to water plants", "water plants")):
+            hit = route_intent(q, use_llm=False)
+            self.assertIsNotNone(hit, q)
+            self.assertEqual(hit["action"], "notes.add_task", q)
+            self.assertIn(expect, hit["args"]["text"], q)
+
+    def test_add_task_validate(self):
+        ok = validate({"action": "notes.add_task", "args": {"text": "x"}})
+        self.assertEqual(ok["action"], "notes.add_task")
+        self.assertIsNone(validate({"action": "notes.add_task", "args": {}}))
+
+    def test_important_phrases(self):
+        for q in ("this is important", "mark this as important",
+                  "move it to work", "add this to tasks"):
+            hit = route_intent(q, use_llm=False)
+            self.assertIsNotNone(hit, q)
+            self.assertEqual(hit["action"], "notes.important", q)
+
+    def test_show_beats_add_task(self):
+        # "remind me to show my tasks" opens the board, not a task
+        hit = route_intent("show my tasks", use_llm=False)
+        self.assertEqual(hit["action"], "notes.show")
+
+    def test_move_to_work_not_files_move(self):
+        hit = route_intent("move it to work", use_llm=False)
+        self.assertEqual(hit["action"], "notes.important")
 
     def test_validate_rejects_bad_urls(self):
         self.assertIsNone(validate({"action": "browser.open",
