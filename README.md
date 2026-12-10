@@ -201,11 +201,10 @@ powershell -ExecutionPolicy Bypass -File D:\DHONI\setup.ps1 install   # (run as 
 
 ## Next Session — Start Here
 
-Updated 2026-12-10 (repo at `main` @ `37465fd`). Unified sticky board + chat→tasks + 48h mail purge are **done** (pytest 116, selftest 15/15); **MAHI wake closed** (`DhoniListen` stopped). Open items:
+Updated 2026-12-10 (repo at `main` @ `df9d453`). **User priorities for next session (in order):**
 
-1. **Gateway restart (one UAC):** the board's new voice phrases are on `main`, but the running gateway may still be pre-board code until elevated `powershell -File C:\Users\dell\AppData\Local\Temp\opencode\reregister.ps1` is accepted (that script also re-registers vanished tasks: Gateway/Watchdog/Digest/Catchup/Trickle). Ctrl+Alt+N board UI already works.
-2. **Mail vault (user step — the only blocker for real digest/mail):** store both Gmail app passwords with the 4 commands in the [B1 section](#live-web-search--inbox-check-b1-2026-10-19) above, then live-test "read my mail" + the next-morning 9:30 digest.
-3. **Verify tomorrow 9:30:** check `D:\dhoni-data\digests\` and the board's mail panes; say **"show my tasks"** (or Ctrl+Alt+N) to open the board.
-4. **Design Q&A still open (P1–P4):** deafness questions (was: when MAHI is deaf — now moot with wake closed, but hotkey/mic deafness still applies); memory learning mode + reminder surface + file-search scope; PC-control top picks; companion ack/cross-day style.
-5. **Orb redesign / task-assignment flow** — user-driven; confirm scope with Dhruv when he calls it.
-6. **Part D stays parked** until the exact phrase "enable cloud assist".
+1. **P1 — Connect mail (DO FIRST):** walk Dhruv through the full process — 2FA → Gmail **App Password** (16 chars) per account → IMAP on → 4 `vault_manager.py` commands from his own terminal → live-test **"read my mail"** → verify next 9:30 digest. Exact commands in the [B1 section](#live-web-search--inbox-check-b1-2026-10-19) above; **explain each step before he runs anything; secrets never in chat.**
+2. **P2 — Morning notes:** Dhruv reports whether he **saw the board/notes in the morning**. If not: check sticky logon, digest files in `D:\dhoni-data\digests\`, gateway up, missing tasks (UAC reregister).
+3. **P3 — Responsiveness:** measure/fix reply latency; if gateway still pre-board code, run elevated `reregister.ps1` (also restores Gateway/Watchdog/Digest/Catchup/Trickle).
+
+Standing: MAHI wake **OFF** (flag `wake_disabled`); **Ctrl+Alt+T + MIC + typed chat** are the talk paths; board on Ctrl+Alt+N / "show my tasks". Part D parked until "enable cloud assist".
