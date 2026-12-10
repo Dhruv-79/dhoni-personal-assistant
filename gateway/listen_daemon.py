@@ -25,6 +25,9 @@ LOG_PATH = r"D:\dhoni-data\logs\listen.log"
 LOCK_PATH = r"D:\dhoni-data\logs\listen.lock"
 VOSK_MODEL = r"D:\dhoni-data\stt\vosk\vosk-model-small-en-us-0.15"
 VOSK_MODEL_HI = r"D:\dhoni-data\stt\vosk\vosk-model-small-hi-0.22"
+# User closed the MAHI wake word 2026-12-10 but still wants to TALK (Ctrl+Alt+T).
+# Flag file: presence = wake OFF (hotkey + mic watchdog only). Delete + restart to re-enable.
+WAKE_OFF_FLAG = r"D:\dhoni-data\config\wake_disabled"
 
 # Single wake word: "MAHI" (Dhoni's nickname). 2026-10-19 reliability fix (user
 # obs "MAHI not always responsive"): logs showed false wakes on partial probes
@@ -188,16 +191,21 @@ def main():
     from vosk import Model, KaldiRecognizer, SetLogLevel
     SetLogLevel(-1)
 
-    model = Model(VOSK_MODEL)
-    rec_wake = KaldiRecognizer(model, SR)
-    rec_hi = None
-    try:
-        model_hi = Model(VOSK_MODEL_HI)
-        rec_hi = KaldiRecognizer(model_hi, SR)
-        print("[listen] hindi wake model loaded (mahi mar raha h)")
-    except Exception as e:
-        print(f"[listen] hindi wake model unavailable: {e} (EN wake only)")
-    print(f"[listen] listener started pid={os.getpid()} wake='MAHI'")
+    wake_on = not os.path.exists(WAKE_OFF_FLAG)
+    rec_wake = rec_hi = None
+    if wake_on:
+        model = Model(VOSK_MODEL)
+        rec_wake = KaldiRecognizer(model, SR)
+        try:
+            model_hi = Model(VOSK_MODEL_HI)
+            rec_hi = KaldiRecognizer(model_hi, SR)
+            print("[listen] hindi wake model loaded (mahi mar raha h)")
+        except Exception as e:
+            print(f"[listen] hindi wake model unavailable: {e} (EN wake only)")
+        print(f"[listen] listener started pid={os.getpid()} wake='MAHI'")
+    else:
+        print(f"[listen] listener started pid={os.getpid()} wake=OFF "
+              f"(Ctrl+Alt+T only; delete {WAKE_OFF_FLAG} to re-enable MAHI)")
 
     # 1.5s rolling prebuffer: wake detection lags vosk partial formation by
     # ~0.3-0.6s, so words spoken in the same breath as "MAHI" happened BEFORE
@@ -265,16 +273,17 @@ def main():
             if tick % 40 == 5:  # ~every 4s: prove the loop sees the mic
                 print(f"[listen] diag tick={tick} chunk={len(chunk)} rms={_rms(chunk):.0f}")
 
-            # --- sleeping: vosk streaming wake phrase (EN + HI models) or hotkey ---
+            # --- sleeping: vosk wake (if enabled) or Ctrl+Alt+T hotkey ---
             probes = []  # (text, is_full): full results can carry the "my he" mangling
-            for rk in ((rec_wake, rec_hi) if rec_hi is not None else (rec_wake,)):
-                try:
-                    if rk.AcceptWaveform(chunk.tobytes()):
-                        probes.append((json.loads(rk.Result()).get("text", ""), True))
-                    else:
-                        probes.append((json.loads(rk.PartialResult()).get("partial", ""), False))
-                except Exception:
-                    pass
+            if wake_on:
+                for rk in ((rec_wake, rec_hi) if rec_hi is not None else (rec_wake,)):
+                    try:
+                        if rk.AcceptWaveform(chunk.tobytes()):
+                            probes.append((json.loads(rk.Result()).get("text", ""), True))
+                        else:
+                            probes.append((json.loads(rk.PartialResult()).get("partial", ""), False))
+                    except Exception:
+                        pass
             probe = next((p for p, f in probes if p), "")
             rms_now = _rms(chunk)
             now = time.time()
@@ -286,7 +295,11 @@ def main():
                 print(f"[listen] LOUD chunk rms={rms_now:.0f} (speech reaching mic?)")
 
             kind, probe_text = None, ""
-            if now - last_wake >= WAKE_COOLDOWN_S:
+            if talk_evt.is_set():
+                # hotkey path - works whether or not the MAHI wake word is enabled
+                talk_evt.clear()
+                kind, probe_text = "manual", ""
+            elif wake_on and now - last_wake >= WAKE_COOLDOWN_S:
                 for p, is_full in probes:
                     if not p:
                         continue
@@ -303,10 +316,6 @@ def main():
                     kind = "wake"
                     probe_text = f"fused mahi (en@{last_en_mahi:.0f} hi@{last_hi_mark:.0f})"
                     print(f"[listen] {probe_text}")
-            elif talk_evt.is_set():
-                talk_evt.clear()
-                if now - last_wake >= 1.0:
-                    kind, probe_text = "manual", ""
             if kind is None:
                 continue
             talk_evt.clear()
@@ -352,7 +361,7 @@ def main():
                 dt = now_t - last_t
                 last_t = now_t
                 # feed wake-vosk (EN + HI) with NEW samples only (exactly once each)
-                if len(new):
+                if len(new) and rec_wake is not None:
                     for rk in ((rec_wake, rec_hi) if rec_hi is not None else (rec_wake,)):
                         try:
                             if rk.AcceptWaveform(new.tobytes()):
