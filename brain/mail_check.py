@@ -206,18 +206,25 @@ def read_mail(brief_fn=None):
             "errors": errors, "messages": all_msgs}
 
 
+def _acct(m):
+    """'personal' | 'work' -> spoken inbox name."""
+    a = (m.get("account") or "").lower()
+    return "professional" if a == "work" else (a or "personal")
+
+
 def _simple_brief(msgs, skipped):
-    """User spec 2026-12-12: only 'received a mail from X' + subject line."""
+    """User spec 2026-12-12: from X + subject only; 2026-12-12 add: which inbox."""
     if not msgs:
         return "No new mail, boss."
     if len(msgs) == 1:
         m = msgs[0]
-        return (f"You have received a mail from {m.get('sender_email') or m.get('from')}. "
+        return (f"You have received a {_acct(m)} mail from "
+                f"{m.get('sender_email') or m.get('from')}. "
                 f"Subject: {m.get('subject')}.")
     lines = [f"You have received {len(msgs)} mails."]
     for m in msgs[:6]:
         sender = m.get("sender_email") or m.get("from") or "unknown"
-        lines.append(f"From {sender}: {m.get('subject')}.")
+        lines.append(f"{_acct(m).capitalize()} mail from {sender}: {m.get('subject')}.")
     if len(msgs) > 6:
         lines.append(f"And {len(msgs) - 6} more.")
     return " ".join(lines)
