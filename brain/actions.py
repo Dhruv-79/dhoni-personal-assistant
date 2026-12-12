@@ -58,6 +58,21 @@ _IMPORTANT = re.compile(
     r"move\s+(?:it\s+|this\s+)?to\s+work|add\s+(?:it\s+|this\s+)?to\s+tasks?)\b",
     re.I)
 
+# C1 Obsidian memory bridge: remember/show/update profile
+# "don't forget X" (no "to") = remember; "don't forget to X" stays a task
+_REMEMBER = re.compile(
+    r"^\s*(?:please\s+)?(?:remember(?:\s+that)?|note\s+that|save\s+that|keep\s+in\s+mind|"
+    r"my\s+name\s+is|don'?t\s+forget\b(?!\s+to))\s*[:,]?\s*"
+    r"(?P<text>[^.?!]{2,200})", re.I)
+_PROFILE_SHOW = re.compile(
+    r"(?:what\s+do\s+you\s+(?:know|remember)\s+about\s+me"
+    r"|tell\s+me\s+what\s+you\s+know\s+about\s+me"
+    r"|show\s+(?:me\s+)?(?:my\s+)?profile)", re.I)
+_PROFILE_UPDATE = re.compile(
+    r"(?:update\s+(?:your\s+|the\s+)?(?:profile|what\s+you\s+know)"
+    r"|rebuild\s+(?:your\s+|the\s+)?profile"
+    r"|refresh\s+(?:your\s+|the\s+)?profile)", re.I)
+
 _OPEN_SITE = re.compile(
     r"\b(?:open|launch|start|show|bring up|pull up|fire up)\b[^.?!]{0,40}?"
     r"\b(google|youtube|gmail|google\.com|youtube\.com|mail\.google\.com)\b",
@@ -142,6 +157,16 @@ def _regex_route(text):
                 "source": "regex"}
     if _IMPORTANT.search(t):
         return {"action": "notes.important", "args": {}, "source": "regex"}
+    # C1 Obsidian memory bridge (after notes so "remind me to" stays a task)
+    if _PROFILE_UPDATE.search(t):
+        return {"action": "memory.update", "args": {}, "source": "regex"}
+    if _PROFILE_SHOW.search(t):
+        return {"action": "memory.show", "args": {}, "source": "regex"}
+    m = _REMEMBER.search(t)
+    if m:
+        return {"action": "memory.remember",
+                "args": {"text": m.group("text").strip()},
+                "source": "regex"}
     # both orders ("named X on desktop" / "on desktop named X"); prefer the
     # match that actually captured a name over the nameless fallback
     names = []
@@ -201,6 +226,9 @@ _LLM_SYSTEM = (
     '{"action":"notes.hide","args":{}} '
     '{"action":"notes.add_task","args":{"text":"<task text>"}} '
     '{"action":"notes.important","args":{}} '
+    '{"action":"memory.remember","args":{"text":"<fact>"}} '
+    '{"action":"memory.show","args":{}} '
+    '{"action":"memory.update","args":{}} '
     'If the command is not one of these, or you are unsure, reply {"action": null}.'
 )
 
@@ -274,6 +302,14 @@ def validate(intent):
     if a in ("notes.show", "notes.hide", "notes.important"):
         return {"action": a, "args": {}, "source": intent.get("source")}
     if a == "notes.add_task":
+        text = str(args.get("text") or "").strip()
+        if not text:
+            return None
+        return {"action": a, "args": {"text": text},
+                "source": intent.get("source")}
+    if a in ("memory.show", "memory.update"):
+        return {"action": a, "args": {}, "source": intent.get("source")}
+    if a == "memory.remember":
         text = str(args.get("text") or "").strip()
         if not text:
             return None

@@ -154,6 +154,14 @@ def answer_with_vault(user_query, history=None, summary=None, model=None,
         "say you do not know instead of guessing. Never reply with these rules themselves."
     )
     system = SYSTEM_PROMPT + "\n\n" + identity_block() + "\n\n" + live_context() + vault_rules
+    # C1 Obsidian profile: distilled wiki facts (raw -> wiki) as ground truth
+    try:
+        from brain.profile_memory import profile_block
+        _prof = profile_block()
+        if _prof:
+            system += "\n\n" + _prof
+    except Exception:
+        pass
     if extra_context:
         system += ("\n\nWeb Context: lines like [1] title (url) with text below are LIVE "
                    "web search results. Use them for current facts; cite them inline as "
