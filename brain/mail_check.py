@@ -193,7 +193,7 @@ def read_mail(brief_fn=None):
                 "counts": {"mails": 0, "promos_skipped": skipped}, "errors": errors}
 
     if brief_fn is None:
-        brief_fn = _llm_brief
+        brief_fn = _simple_brief
     try:
         spoken = brief_fn(all_msgs[:8], skipped)
     except Exception as e:
@@ -204,6 +204,23 @@ def read_mail(brief_fn=None):
     return {"ok": True, "spoken": spoken,
             "counts": {"mails": len(all_msgs), "promos_skipped": skipped},
             "errors": errors, "messages": all_msgs}
+
+
+def _simple_brief(msgs, skipped):
+    """User spec 2026-12-12: only 'received a mail from X' + subject line."""
+    if not msgs:
+        return "No new mail, boss."
+    if len(msgs) == 1:
+        m = msgs[0]
+        return (f"You have received a mail from {m.get('sender_email') or m.get('from')}. "
+                f"Subject: {m.get('subject')}.")
+    lines = [f"You have received {len(msgs)} mails."]
+    for m in msgs[:6]:
+        sender = m.get("sender_email") or m.get("from") or "unknown"
+        lines.append(f"From {sender}: {m.get('subject')}.")
+    if len(msgs) > 6:
+        lines.append(f"And {len(msgs) - 6} more.")
+    return " ".join(lines)
 
 
 def _llm_brief(msgs, skipped):
