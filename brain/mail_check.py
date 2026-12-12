@@ -14,15 +14,32 @@ import re
 from email.header import decode_header
 from email.utils import parseaddr, parsedate_to_datetime
 
-IMAP_HOST = "imap.gmail.com"
-MAX_MSGS = 12          # newest N per account per check
-SINCE_DAYS = 3         # IMAP SINCE window
-BODY_SNIPPET = 400     # chars kept from each body
+IMAP_HOST = "imap.gmail.com"   # default; overridden per-account via _imap_host()
+MAX_MSGS = 12         # newest N per account per check
+SINCE_DAYS = 3        # IMAP SINCE window
+BODY_SNIPPET = 400    # chars kept from each body
 
 ACCOUNTS = [
     ("personal", "mail_personal_user", "mail_personal_app_password"),
     ("work", "mail_work_user", "mail_work_app_password"),
 ]
+
+
+def _imap_host(user):
+    """IMAP host from the account address.
+
+    Gmail + Google Workspace (custom domains whose MX is aspmx.l.google.com)
+    both use imap.gmail.com. Other domains try imap.<domain>.
+    """
+    domain = (user or "").rsplit("@", 1)[-1].lower() if "@" in (user or "") else ""
+    if domain in ("gmail.com", "googlemail.com"):
+        return "imap.gmail.com"
+    if domain:
+        # known Google Workspace on this machine: cumail.in (MX aspmx.l.google.com)
+        if domain == "cumail.in":
+            return "imap.gmail.com"
+        return f"imap.{domain}"
+    return IMAP_HOST
 
 # promo/marketing heuristics - counted and kept OUT of the spoken briefing
 _PROMO_SUBJ = re.compile(
@@ -111,7 +128,8 @@ def fetch_account(user, app_password, max_msgs=MAX_MSGS, since_days=SINCE_DAYS):
     import datetime as _dt
     since = (_dt.date.today() - _dt.timedelta(days=since_days)).strftime("%d-%b-%Y")
     msgs = []
-    M = imaplib.IMAP4_SSL(IMAP_HOST, timeout=15)
+    host = _imap_host(user)
+    M = imaplib.IMAP4_SSL(host, timeout=15)
     try:
         M.login(user, app_password)
         M.select("INBOX", readonly=True)          # BODY.PEEK + readonly = unread kept
