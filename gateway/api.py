@@ -285,27 +285,6 @@ def _handle_notes_intent(intent):
     return _sticky_notes(action.split(".")[1])
 
 
-def _handle_memory_intent(intent):
-    """C1 Obsidian memory: remember -> raw/, show -> wiki, update -> rebuild."""
-    action = intent["action"]
-    try:
-        sys.path.insert(0, r"D:\DHONI")
-        from brain import profile_memory as pm
-        if action == "memory.remember":
-            text = str((intent.get("args") or {}).get("text") or "").strip()
-            ok = pm.remember(text)
-            return ("Noted, boss." if ok else "I already have that noted, boss.")
-        if action == "memory.show":
-            return pm.show_profile()
-        if action == "memory.update":
-            ok, msg = pm.rebuild_profile()
-            return msg if ok else msg
-    except Exception as e:
-        print(f"[memory] {action} failed: {e}")
-        return "I could not reach the profile, boss."
-    return "I could not do that, boss."
-
-
 def _voice_intent(text):
     """Return an action name if the transcribed text is a control command, else None."""
     if not text:
@@ -648,17 +627,6 @@ def chat_endpoint(req: ChatRequest, request: Request):
                                            "notes.add_task", "notes.important"):
             # B2/board: flag file (show/hide/important) or direct store write
             response = _handle_notes_intent(intent)
-            chat_history.append({"role": "user", "content": req.prompt})
-            chat_history.append({"role": "assistant", "content": response})
-            if not gate:
-                threading.Thread(target=_speak_async, args=(response,), daemon=True).start()
-            print(f"[chat] {datetime.now().isoformat(timespec='seconds')} "
-                  f"{intent['action']} src={intent.get('source')}")
-            return {"response": response, "action": intent["action"]}
-        if intent and intent["action"] in ("memory.remember", "memory.show",
-                                           "memory.update"):
-            # C1 Obsidian memory bridge (inline; update runs one local LLM pass)
-            response = _handle_memory_intent(intent)
             chat_history.append({"role": "user", "content": req.prompt})
             chat_history.append({"role": "assistant", "content": response})
             if not gate:
