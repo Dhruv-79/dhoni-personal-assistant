@@ -8,10 +8,12 @@ Layout (user decision 2026-12-10):
 48h expiry: brain.notes.purge_expired() drops untreated ## New mail lines
 older than 48h on load and every refresh cycle.
 
-HIDDEN by default - Ctrl+Alt+N or voice "show me notes" / "open work" /
-"show my tasks" (gateway writes sticky_cmd.flag = show|hide|toggle|
-important; polled every 2s). Voice "this is important" = promote the line
-under the cursor (or the newest mail line) in the last-focused mail pane.
+SHOWS ON START (user spec 2026-12-17: open laptop -> see all updates; boot
+also runs a digest catchup if 9:30 was missed). Ctrl+Alt+N or voice
+"show me notes" / "open work" / "show my tasks" still toggles (gateway
+writes sticky_cmd.flag = show|hide|toggle|important; polled every 2s).
+Voice "this is important" = promote the line under the cursor (or the
+newest mail line) in the last-focused mail pane.
 
 EDITABLE (type directly, autosaves after 1s idle), RESIZABLE (QSizeGrip),
 drag by the title bar. Refresh on file mtime - skipped while editing.
@@ -463,12 +465,32 @@ def main():
     cfg = load_cfg()
     board = BoardWindow(cfg)
 
-    # hidden until Ctrl+Alt+N or voice brings it up
+    # 2026-12-17 user spec: open laptop -> SEE updates. Board shows on start
+    # (was hidden-by-default); Ctrl+Alt+N / voice still toggles after that.
+    # Boot catchup: if 9:30 digest was missed (PC off), fetch it now so the
+    # board fills with fresh mail (idempotent with DhoniCatchup SYSTEM task).
     import threading
     hotkey_evt = threading.Event()
     threading.Thread(target=_hotkey_thread, args=(hotkey_evt,),
                      daemon=True).start()
     visible = {"on": False}
+
+    def _boot_catchup():
+        try:
+            from brain import digest
+            if digest.catchup_needed():
+                r = digest.run_digest()
+                print(f"[sticky] boot catchup digest: "
+                      f"ok={r.get('ok')} skipped={r.get('skipped')} "
+                      f"reason={r.get('reason', '-')} counts={r.get('counts')}")
+                if visible["on"]:
+                    board.refresh()
+            else:
+                print("[sticky] boot catchup: nothing due")
+        except Exception as e:
+            print(f"[sticky] boot catchup failed: {e}")
+
+    threading.Thread(target=_boot_catchup, daemon=True).start()
 
     def _apply(show):
         visible["on"] = show
@@ -486,6 +508,9 @@ def main():
             print(f"[sticky] already {'shown' if on else 'hidden'} ({why})")
             return
         _apply(on)
+
+    # show ~2s after logon so the desktop settles first
+    QTimer.singleShot(2000, lambda: _set_visible(True, "logon-updates"))
 
     refresh = QTimer()
     refresh.timeout.connect(board.refresh if visible["on"] else (lambda: None))
@@ -532,7 +557,7 @@ def main():
     poll.timeout.connect(_poll)
     poll.start(POLL_MS)
     print(f"[sticky] board started (tasks + personal + professional, "
-          f"hidden, editable; Ctrl+Alt+N or voice to show)")
+          f"SHOWS ON START for updates; Ctrl+Alt+N or voice toggles)")
     rc = app.exec()
     lock.unlock()
     print("[sticky] quit")
