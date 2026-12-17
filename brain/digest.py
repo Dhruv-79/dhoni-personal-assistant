@@ -174,6 +174,14 @@ def run_digest(now=None, fetch_fn=None, brief_fn=None,
                 stem = notes.ACCOUNT_NOTES[label][0]
                 notes.set_important(stem, day, _important_lines(msgs[:5]), base=nd)
                 notes.append_mails(stem, msgs, base=nd)
+    # 2026-12-17: a total fetch failure (0 mails + errors) must NOT mark done -
+    # Dec 15 digest died with errors=2 and was never retried that day.
+    # Unconfigured vault is a final state (honest file) - still marks done.
+    if configured and errors and not all_mails:
+        return {"ok": False, "skipped": False, "day": day, "file": path,
+                "counts": {"mails": 0, "promos_skipped": skipped},
+                "errors": errors, "configured": configured,
+                "reason": "fetch failed - not marked done"}
     _mark_done(day, done_dir)
     return {"ok": not errors, "skipped": False, "day": day, "file": path,
             "counts": {"mails": len(all_mails), "promos_skipped": skipped},

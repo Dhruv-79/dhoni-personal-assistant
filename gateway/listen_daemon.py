@@ -336,7 +336,10 @@ def main():
                 # spoken before vosk finalized the wake partial are kept
                 mic["rec"] = (list(mic["pre"]) or [chunk])
                 mic["rec_t0"] = now
-            rec_wake.Reset()
+            # wake=OFF (flag file): rec_wake/rec_hi are None - Reset() would
+            # crash the listener on EVERY Ctrl+Alt+T (bug 2026-12-17)
+            if rec_wake is not None:
+                rec_wake.Reset()
             if rec_hi is not None:
                 rec_hi.Reset()
 

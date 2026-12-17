@@ -131,6 +131,21 @@ class TestRunDigest(_Tmp):
         self.assertEqual(t1["added"].get("personal"), 1)
         self.assertEqual(t2["added"].get("personal"), 0)
 
+    def test_total_fetch_failure_not_marked_done(self):
+        """Dec 15 bug: errors + 0 mails marked done -> never retried."""
+        def bad_fetch(user, pw, since_days=2, **kw):
+            return [], "IMAP timeout"
+        with mock.patch("brain.vault_manager.get_secret", return_value="x"):
+            r = self._run(fetch=bad_fetch)
+        self.assertFalse(r["ok"])
+        self.assertFalse(r["skipped"])
+        self.assertIn("not marked done", r.get("reason", ""))
+        self.assertFalse(os.path.exists(
+            os.path.join(self.done_dir, "2026-10-20.done")))
+        # catchup can still run later same day
+        self.assertTrue(digest.catchup_needed(
+            datetime(2026, 10, 20, 14, 0), done_dir=self.done_dir))
+
 
 if __name__ == "__main__":
     unittest.main()
